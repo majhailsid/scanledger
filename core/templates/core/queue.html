@@ -1,0 +1,32 @@
+{% extends "core/base.html" %}
+{% block title %}Queue - scanledger{% endblock %}
+{% block content %}
+{% if not has_folders %}
+<div class="alert alert-info">Start by <a href="{% url 'import' %}">adding the folder that holds your scans</a>.</div>
+{% endif %}
+{% for run in active_runs %}
+<div class="alert alert-warning">
+  Run #{{ run.pk }} on <strong>{{ run.folder }}{% if run.subpath %} / {{ run.subpath }}{% endif %}</strong>: {{ run.get_status_display }}.
+  <a href="{% url 'run_detail' run.pk %}">View progress</a>
+</div>
+{% endfor %}
+<div class="row row-cards mb-3">
+  <div class="col-sm-3"><div class="card card-sm"><div class="card-body"><div class="text-secondary">Client files</div><div class="h2 m-0">{{ stats.files|default:0 }}</div></div></div></div>
+  <div class="col-sm-3"><div class="card card-sm"><div class="card-body"><div class="text-secondary">Pages read</div><div class="h2 m-0">{{ stats.pages|default:0 }}</div></div></div></div>
+  <div class="col-sm-3"><div class="card card-sm"><div class="card-body"><div class="text-secondary">Files needing a check</div><div class="h2 m-0 text-warning">{{ stats.needs|default:0 }}</div></div></div></div>
+  <div class="col-sm-3"><div class="card card-sm"><div class="card-body"><div class="text-secondary">Files with opportunities</div><div class="h2 m-0 text-success">{{ stats.opportunities|default:0 }}</div></div></div></div>
+</div>
+<div class="card">
+  <div class="card-header">
+    <form class="row g-2 w-100" hx-get="{% url 'queue' %}" hx-target="#queue-table" hx-trigger="input changed delay:300ms from:#q, change from:#filter" hx-push-url="true">
+      <div class="col-md-6"><input id="q" class="form-control" type="search" name="q" value="{{ q }}" placeholder="Search customer, address or file name" aria-label="Search"></div>
+      <div class="col-md-4">
+        <select id="filter" name="filter" class="form-select" aria-label="Filter">
+          {% for key, label in filters %}<option value="{{ key }}"{% if key == filter %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </div>
+    </form>
+  </div>
+  <div id="queue-table">{% include "core/_queue_table.html" %}</div>
+</div>
+{% endblock %}

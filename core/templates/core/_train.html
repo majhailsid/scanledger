@@ -1,0 +1,14 @@
+{% if added %}<div class="small text-success" role="status">Added {{ added }} training example{{ added|pluralize }}.</div>
+{% elif not pending %}<div class="small text-secondary">In the training examples.</div>
+{% else %}
+<form hx-post="{% url 'field_train' f.pk %}" hx-target="#train-{{ f.pk }}" hx-swap="innerHTML">
+  <p class="small mb-1">Type <strong>exactly</strong> what is written in each box, even misspellings, dashes and crossed-out bits you can read. Leave a box empty to skip it.</p>
+  {% for n, line in pending %}
+  <img src="{% url 'field_line_image' f.pk n %}" alt="Handwritten box {{ forloop.counter }}" class="sl-hw-line">
+  <input name="text-{{ n }}" class="form-control form-control-sm font-monospace mb-2" value="{% if prefill_value %}{{ f.value }}{% else %}{{ line.text }}{% endif %}" aria-label="What is written in box {{ forloop.counter }}" autocomplete="off" maxlength="300">
+  {% endfor %}
+  {% if error %}<div class="invalid-feedback d-block" role="alert">{{ error }}</div>{% endif %}
+  <button class="btn btn-sm btn-primary">Save training examples</button>
+  <span class="small text-secondary ms-1">Saved on this computer only.</span>
+</form>
+{% endif %}

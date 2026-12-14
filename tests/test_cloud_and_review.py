@@ -1,0 +1,133 @@
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+from django.contrib.auth import get_user_model
+
+from core import pipeline
+from core.extract import cloud
+from core.models import ExtractionRun, Field, Page, SourceFile, SourceFolder
+from core.samples import ensure_samples
+from tests.helpers import make_client_tiff
+
+pytestmark = pytest.mark.django_db
+
+HANDWRITTEN_COVER = ["~~ ~~~"]  # OCR finds nothing useful: needs the cloud
+
+
+@pytest.fixture
+def hard_file(tmp_path):
+    ensure_samples()
+    make_client_tiff(tmp_path / "Files M" / "Image.tif", pages=[HANDWRITTEN_COVER, ["INVOICE", "Service date: 2021-02-03", "Work performed: Boiler service"]])
+    folder = SourceFolder.objects.create(path=str(tmp_path))
+    return folder
+
+
+class FakeMessages:
+    def __init__(self, payload, calls):
+        self.payload, self.calls = payload, calls
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        import json
+
+        return SimpleNamespace(
+            stop_reason="end_turn",
+            usage=SimpleNamespace(input_tokens=3000, output_tokens=400),
+            content=[SimpleNamespace(type="text", text=json.dumps(self.payload))],
+        )
+
+
+def _fake_anthropic(monkeypatch, payload, calls):
+    import anthropic
+
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=FakeMessages(payload, calls)))
+
+
+def test_hybrid_flow_with_cap_and_merge(hard_file, monkeypatch):
+    from core import secrets_store
+
+    monkeypatch.setattr(secrets_store, "get_api_key", lambda: "sk-ant-test-key-000000000000000000")
+    payload = {"records": [{"record_type": "customer", "values": {
+        "name": "Ravi Sandhu", "phone": "778 555 0101", "email": None, "site_address": "88 Cedar Ave",
+        "contact_person": None, "role": None}}]}
+    calls = []
+    _fake_anthropic(monkeypatch, payload, calls)
+
+    run = ExtractionRun.objects.create(folder=hard_file, mode="hybrid", cost_cap=Decimal("5"), cloud_model="claude-haiku-5-5")
+    pipeline.process_run(run)
+    run.refresh_from_db()
+    assert run.status == "awaiting" and run.cloud_pages_planned >= 1 and run.estimated_cost > 0
+    assert calls == []  # nothing sent before approval
+
+    run.status = "cloud"
+    run.save()
+    pipeline.run_cloud(run)
+    run.refresh_from_db()
+    assert run.status == "done"
+    assert len(calls) == run.cloud_pages_done >= 1
+    assert calls[0]["model"] == "claude-haiku-5-5"
+    assert calls[0]["output_config"]["format"]["type"] == "json_schema"
+    assert run.actual_cost > 0
+    sf = SourceFile.objects.get()
+    assert sf.customer_name == "Ravi Sandhu"
+    phone = Field.objects.get(record__record_type="customer", key="phone")
+    assert phone.value == "(778) 555-0101" and phone.extractor == "cloud"
+
+
+def test_spending_cap_stops_before_sending(hard_file, monkeypatch):
+    from core import secrets_store
+
+    monkeypatch.setattr(secrets_store, "get_api_key", lambda: "sk-ant-test-key-000000000000000000")
+    calls = []
+    _fake_anthropic(monkeypatch, {"records": []}, calls)
+    run = ExtractionRun.objects.create(folder=hard_file, mode="hybrid", cost_cap=Decimal("0"), cloud_model="claude-haiku-5-5")
+    pipeline.process_run(run)
+    run.refresh_from_db()
+    run.status = "cloud"
+    run.save()
+    pipeline.run_cloud(run)
+    run.refresh_from_db()
+    assert calls == [] and "spending cap" in run.message
+
+
+def test_schema_is_strict():
+    from core.template_schema import parse
+
+    spec = parse(open("core/sample_templates/field_service.yaml").read())
+    schema = cloud.build_schema(spec)
+    item = schema["properties"]["records"]["items"]
+    assert item["additionalProperties"] is False
+    assert set(item["properties"]["values"]["required"]) == set(item["properties"]["values"]["properties"])
+
+
+def test_review_correction_and_validation(client, tmp_path):
+    ensure_samples()
+    make_client_tiff(tmp_path / "Image.tif")
+    folder = SourceFolder.objects.create(path=str(tmp_path))
+    pipeline.process_run(ExtractionRun.objects.create(folder=folder, mode="rules"))
+    user = get_user_model().objects.create_user("caller", password="correct-Horse-battery-77")
+    client.force_login(user)
+    sf = SourceFile.objects.get()
+    assert client.get(f"/files/{sf.pk}/").status_code == 200
+    page = Page.objects.filter(source_file=sf).first()
+    assert client.get(f"/pages/{page.pk}/image/").status_code == 200
+
+    phone = Field.objects.get(record__record_type="customer", key="phone")
+    r = client.post(f"/fields/{phone.pk}/", {"action": "save", "value": "not a phone"}, HTTP_HX_REQUEST="true")
+    assert b"does not look like a phone" in r.content
+    phone.refresh_from_db()
+    assert phone.value == "(604) 555-0142"
+
+    r = client.post(f"/fields/{phone.pk}/", {"action": "save", "value": "604 555 9999"}, HTTP_HX_REQUEST="true")
+    phone.refresh_from_db()
+    assert phone.value == "(604) 555-9999" and phone.status == "corrected" and phone.reviewed_by == user
+
+    email = Field.objects.get(record__record_type="customer", key="email")
+    client.post(f"/fields/{email.pk}/", {"action": "unreadable"})
+    email.refresh_from_db()
+    assert email.status == "unreadable" and email.effective_value == ""
+
+    r = client.post(f"/files/{sf.pk}/flags/", {"do_not_call": "on"})
+    sf.refresh_from_db()
+    assert sf.do_not_call

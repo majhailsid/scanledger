@@ -1,0 +1,15 @@
+{% extends "core/base.html" %}
+{% block title %}Sign in - scanledger{% endblock %}
+{% block content %}
+<div class="row justify-content-center"><div class="col-md-5">
+<div class="card"><div class="card-body">
+  <h2 class="mb-3">scanledger</h2>
+  {% if locked %}<div class="alert alert-info">You were signed out after a period of inactivity.</div>{% endif %}
+  <form method="post">{% csrf_token %}
+    {% include "core/_form.html" %}
+    <input type="hidden" name="next" value="{{ next }}">
+    <button class="btn btn-primary w-100">Sign in</button>
+  </form>
+</div></div>
+</div></div>
+{% endblock %}

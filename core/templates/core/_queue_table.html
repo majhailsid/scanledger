@@ -1,0 +1,26 @@
+<div class="table-responsive">
+<table class="table table-vcenter card-table">
+  <thead><tr><th>Customer</th><th>Site address</th><th>File</th><th>Status</th><th>Needs check</th><th>Last worked on</th></tr></thead>
+  <tbody>
+  {% for sf in page %}
+    <tr>
+      <td><a href="{% url 'file_detail' sf.pk %}">{{ sf.customer_name|default:"(not identified)" }}</a>{% if sf.do_not_call %} <span class="badge bg-red-lt">Do not call</span>{% endif %}</td>
+      <td>{{ sf.site_summary|truncatechars:80 }}{% if ";" in sf.site_summary %} <span class="badge bg-blue-lt">multiple sites</span>{% endif %}</td>
+      <td class="text-secondary small">{{ sf.rel_path }}{% if sf.suggested_name %}<br><span class="text-success">Suggested name: {{ sf.suggested_name }}</span>{% endif %}</td>
+      <td>{% if sf.duplicate_of %}<span class="badge">Duplicate</span>{% else %}{{ sf.get_status_display }}{% endif %}</td>
+      <td>{% if sf.needs_check_count %}<span class="badge sl-amber">{{ sf.needs_check_count }} to check</span>{% else %}<span class="text-secondary">-</span>{% endif %}</td>
+      <td class="text-secondary">{{ sf.last_worked_at|date:"Y-m-d H:i"|default:"-" }}</td>
+    </tr>
+  {% empty %}
+    <tr><td colspan="6" class="text-center text-secondary py-4">No files match. <a href="{% url 'queue' %}?filter=all">Clear filters</a></td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if page.has_other_pages %}
+<div class="card-footer d-flex gap-2 align-items-center">
+  {% if page.has_previous %}<a class="btn btn-sm" href="?filter={{ filter }}&q={{ q|urlencode }}&page={{ page.previous_page_number }}">Previous</a>{% endif %}
+  <span class="text-secondary">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
+  {% if page.has_next %}<a class="btn btn-sm" href="?filter={{ filter }}&q={{ q|urlencode }}&page={{ page.next_page_number }}">Next</a>{% endif %}
+</div>
+{% endif %}

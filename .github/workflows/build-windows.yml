@@ -1,0 +1,65 @@
+name: Windows build
+
+# Builds the Windows installer on every push to main (or by hand from the
+# Actions tab) and publishes it as release v0.2.<run number>. The app's
+# "Check for updates" button installs the latest release.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write  # to publish the release
+
+concurrency:
+  group: windows-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install Tesseract OCR and Inno Setup
+        run: choco install tesseract innosetup -y --no-progress
+      - name: Install dependencies
+        run: |
+          pip install -r requirements-dev.txt
+          pip install pyinstaller
+      - name: Tests (Windows)
+        run: python -m pytest -q
+      - name: Bundle Tesseract
+        shell: pwsh
+        run: |
+          Copy-Item -Recurse "C:\Program Files\Tesseract-OCR" packaging\tesseract
+      - name: Stamp version
+        shell: pwsh
+        run: |
+          $version = "0.2.${{ github.run_number }}"
+          Set-Content -NoNewline -Path scanledger\VERSION -Value $version
+          "VERSION=$version" >> $env:GITHUB_ENV
+      - name: Build app (PyInstaller)
+        run: pyinstaller packaging/scanledger.spec --noconfirm
+      - name: Build installer (Inno Setup)
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$env:VERSION" packaging\installer.iss
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $exe = "dist\scanledger-setup-$env:VERSION.exe"
+          (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower() | Set-Content -NoNewline "$exe.sha256"
+          $notes = git log -1 --pretty=format:%s
+          gh release create "v$env:VERSION" $exe "$exe.sha256" --title "scanledger $env:VERSION" --notes "$notes" --target $env:GITHUB_SHA
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scanledger-windows-installer
+          path: dist/scanledger-setup-*.exe
+          if-no-files-found: error

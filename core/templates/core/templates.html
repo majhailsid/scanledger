@@ -1,0 +1,27 @@
+{% extends "core/base.html" %}
+{% block title %}Templates - scanledger{% endblock %}
+{% block content %}
+<h2>Templates</h2>
+<p class="text-secondary">A template describes your paperwork: what records to look for, which fields they have, which opportunities to suggest and which columns go in the call list. See <code>docs/templates.md</code>.</p>
+<div class="card mb-3"><div class="table-responsive"><table class="table card-table table-vcenter">
+  <thead><tr><th>Name</th><th>Updated</th><th></th></tr></thead>
+  <tbody>
+  {% for t in templates %}
+    <tr>
+      <td>{{ t.name }} {% if t.is_active %}<span class="badge bg-green-lt">Active</span>{% endif %}</td>
+      <td class="text-secondary">{{ t.updated_at|date:"Y-m-d H:i" }}</td>
+      <td class="text-end">
+        <a class="btn btn-sm" href="{% url 'template_edit' t.pk %}">Edit</a>
+        {% if not t.is_active %}<form method="post" class="d-inline">{% csrf_token %}<input type="hidden" name="action" value="activate"><input type="hidden" name="template_id" value="{{ t.pk }}"><button class="btn btn-sm btn-outline-primary">Use this template</button></form>{% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div></div>
+<form method="post" class="d-flex gap-2 align-items-end">{% csrf_token %}
+  <input type="hidden" name="action" value="add_sample">
+  <div><label class="form-label" for="sample">Start a new template from</label>
+    <select id="sample" name="sample" class="form-select">{% for slug in samples %}<option value="{{ slug }}">{{ slug }}</option>{% endfor %}</select></div>
+  <button class="btn btn-outline-primary">Create copy</button>
+</form>
+{% endblock %}

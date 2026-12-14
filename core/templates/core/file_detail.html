@@ -1,0 +1,44 @@
+{% extends "core/base.html" %}
+{% block title %}{{ sf.customer_name|default:sf.filename }} - scanledger{% endblock %}
+{% block container %}container-fluid{% endblock %}
+{% block content %}
+<div class="d-flex flex-wrap align-items-center gap-3 mb-3">
+  <a href="{% url 'queue' %}{% if queue_params %}?{{ queue_params }}{% endif %}" class="btn btn-sm btn-outline-secondary">&larr; Back to queue</a>
+  <div>
+    <h2 class="m-0">{{ sf.customer_name|default:"Customer not identified yet" }}</h2>
+    <div class="text-secondary small">{{ sf.site_summary|default:"No site address found" }} &middot; {{ sf.rel_path }}</div>
+  </div>
+  <span id="needs-count" class="badge {% if sf.needs_check_count %}sl-amber{% else %}bg-green-lt{% endif %}">{% if sf.needs_check_count %}{{ sf.needs_check_count }} to check{% else %}Checked{% endif %}</span>
+  <form method="post" action="{% url 'file_flags' sf.pk %}" class="ms-auto d-flex align-items-center gap-2">{% csrf_token %}
+    <label class="form-check m-0"><input class="form-check-input sl-autosubmit" type="checkbox" name="do_not_call"{% if sf.do_not_call %} checked{% endif %}> <span class="form-check-label">Do not call</span></label>
+    <noscript><button class="btn btn-sm">Save</button></noscript>
+  </form>
+  <a class="btn btn-primary" href="{% url 'next_file' sf.pk %}" id="save-next">Save and next file &rarr;</a>
+</div>
+{% if source_missing %}<div class="alert alert-warning">The original file is no longer in the source folder. The page images and values below are from the last import.</div>{% endif %}
+{% if sf.duplicate_of %}<div class="alert alert-info">This file is an exact copy of <a href="{% url 'file_detail' sf.duplicate_of.pk %}">{{ sf.duplicate_of.rel_path }}</a>. Review that file instead.</div>{% endif %}
+{% if sf.error %}<div class="alert alert-danger">{{ sf.error }}{% if sf.status == 'changed' %}
+  <form method="post" action="{% url 'file_reread' sf.pk %}" class="mt-2">{% csrf_token %}<button class="btn btn-sm btn-danger">Re-read this file (replaces the reviewed values below)</button></form>{% endif %}</div>{% endif %}
+{% if sf.suggested_name %}<div class="alert alert-success">Suggested file name: <strong>{{ sf.suggested_name }}</strong>. scanledger does not rename files; rename it in SharePoint/OneDrive if it's right.</div>{% endif %}
+
+<div class="sl-desk">
+  <section class="sl-scan" id="viewer" aria-label="Scanned page">{% include "core/_viewer.html" %}</section>
+  <div class="sl-divider" role="separator" aria-orientation="vertical" tabindex="0" aria-label="Resize scan and fields"></div>
+  <section class="sl-fields" aria-label="Extracted fields">
+    <div id="opps">{% include "core/_opps.html" %}</div>
+    {% for group in groups %}
+      <div class="card mb-3">
+        <div class="card-header"><h3 class="card-title">{{ group.label }}{% if group.items|length > 1 %} <span class="text-secondary">({{ group.items|length }})</span>{% endif %}</h3></div>
+        <div class="card-body p-2">
+          {% for item in group.items %}
+            {% if group.items|length > 1 %}<div class="small text-secondary px-2 pt-2">#{{ forloop.counter }}{% if item.record.page %} &middot; page {{ item.record.page.number }}{% endif %}</div>{% endif %}
+            {% for fitem in item.fields %}{% include "core/_field.html" with item=fitem %}{% endfor %}
+          {% endfor %}
+        </div>
+      </div>
+    {% empty %}
+      <div class="alert alert-secondary">No values were found in this file yet.</div>
+    {% endfor %}
+  </section>
+</div>
+{% endblock %}

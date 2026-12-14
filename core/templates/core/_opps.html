@@ -1,0 +1,14 @@
+{% if opportunities %}
+<div class="card mb-3 border-success">
+  <div class="card-header"><h3 class="card-title">Opportunities</h3></div>
+  <ul class="list-group list-group-flush">
+  {% for o in opportunities %}
+    <li class="list-group-item">
+      <div class="fw-bold">{{ o.label }}{% if o.site %} <span class="text-secondary fw-normal">&middot; {{ o.site }}</span>{% endif %}</div>
+      <div class="small">{{ o.reason }}</div>
+      {% if o.page %}<a class="small" href="?page={{ o.page.number }}" hx-get="{% url 'file_detail' sf.pk %}?viewer=1&page={{ o.page.number }}" hx-target="#viewer">View on page {{ o.page.number }}</a>{% endif %}
+    </li>
+  {% endfor %}
+  </ul>
+</div>
+{% endif %}

@@ -1,0 +1,23 @@
+{% load core_tags %}
+{% if current_page %}
+<div class="sl-viewer-toolbar d-flex flex-wrap gap-1 align-items-center mb-2">
+  <span class="me-2 text-secondary">Page</span>
+  {% for p in pages %}
+    <a class="btn btn-sm {% if p.pk == current_page.pk %}btn-primary{% else %}btn-outline-secondary{% endif %}{% if p.needs_cloud and not p.cloud_done %} sl-page-flag{% endif %}"
+       href="?page={{ p.number }}" hx-get="{% url 'file_detail' sf.pk %}?viewer=1&page={{ p.number }}" hx-target="#viewer" title="{% if p.doc_types %}{{ p.doc_types|join:', ' }}{% endif %}">{{ p.number }}</a>
+  {% endfor %}
+  <span class="ms-auto"></span>
+  <button type="button" class="btn btn-sm btn-outline-secondary" data-zoom="-1" aria-label="Zoom out">&minus;</button>
+  <button type="button" class="btn btn-sm btn-outline-secondary" data-zoom="0" aria-label="Fit width">Fit</button>
+  <button type="button" class="btn btn-sm btn-outline-secondary" data-zoom="1" aria-label="Zoom in">+</button>
+</div>
+<div class="sl-page-wrap" tabindex="0">
+  <div class="sl-page" data-width="{{ current_page.width }}" data-height="{{ current_page.height }}">
+    <img src="{% url 'page_image' current_page.pk %}" alt="Page {{ current_page.number }} of {{ sf.filename }}" class="sl-page-img">
+    {% if highlight %}<div class="sl-highlight" data-box="{{ highlight.box|box_attr }}"></div>{% endif %}
+  </div>
+</div>
+<div class="small text-secondary mt-1">OCR confidence {{ current_page.ocr_conf|floatformat:0 }}%{% if current_page.doc_types %} &middot; looks like: {{ current_page.doc_types|join:", " }}{% endif %}{% if current_page.error %} &middot; <span class="text-danger">{{ current_page.error }}</span>{% endif %}</div>
+{% else %}
+<div class="alert alert-secondary">No pages.</div>
+{% endif %}

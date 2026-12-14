@@ -1,0 +1,5 @@
+# Optional: the local handwriting reader (TrOCR). About 2 GB more to install,
+# plus a 2 GB model downloaded from Hugging Face on first use.
+# Install with: pip install -r requirements-handwriting.txt
+torch==2.15.0
+transformers==5.27.1

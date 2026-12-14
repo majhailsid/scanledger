@@ -1,0 +1,71 @@
+{% extends "core/base.html" %}
+{% block title %}Import - scanledger{% endblock %}
+{% block content %}
+<h2>Import scans</h2>
+<p class="text-secondary">scanledger reads your folders and never moves, renames, changes or deletes your files.</p>
+<div class="row row-cards">
+  <div class="col-lg-6">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title">1. Read a folder</h3></div>
+      <div class="card-body">
+        {% if folders %}
+        <form method="post">{% csrf_token %}
+          {% with form=run_form %}{% include "core/_form.html" %}{% endwith %}
+          <p class="small text-secondary"><strong>Rules only</strong> is free and keeps everything on this computer. <strong>Hybrid</strong> first does the same, then shows you the estimated cost of sending the pages it couldn't read to the cloud, and waits for your approval.</p>
+          <button class="btn btn-primary">Start reading</button>
+        </form>
+        {% else %}
+        <p>Add a folder first.</p>
+        {% endif %}
+      </div>
+    </div>
+    <div class="card mt-3">
+      <div class="card-header"><h3 class="card-title">Recent runs</h3></div>
+      <div class="table-responsive"><table class="table card-table table-vcenter">
+        <thead><tr><th>#</th><th>Folder</th><th>Mode</th><th>Status</th><th>Files</th><th>Cost</th></tr></thead>
+        <tbody>
+        {% for run in runs %}
+          <tr>
+            <td><a href="{% url 'run_detail' run.pk %}">{{ run.pk }}</a></td>
+            <td>{{ run.folder }}{% if run.subpath %} / {{ run.subpath }}{% endif %}</td>
+            <td>{{ run.mode }}</td>
+            <td>{{ run.get_status_display }}</td>
+            <td>{{ run.files_done }} read, {{ run.files_skipped }} skipped{% if run.files_failed %}, <span class="text-danger">{{ run.files_failed }} failed</span>{% endif %}</td>
+            <td>{% if run.mode == 'hybrid' %}${{ run.actual_cost|floatformat:2 }}{% else %}free{% endif %}</td>
+          </tr>
+        {% empty %}<tr><td colspan="6" class="text-secondary">No runs yet.</td></tr>{% endfor %}
+        </tbody>
+      </table></div>
+    </div>
+  </div>
+  <div class="col-lg-6">
+    <div class="card">
+      <div class="card-header"><h3 class="card-title">Source folders</h3></div>
+      <ul class="list-group list-group-flush">
+        {% for f in folders %}
+        <li class="list-group-item"><strong>{{ f.label|default:f.path }}</strong> <span class="text-secondary">&middot; {{ f.n }} file(s)</span>{% if not f.exists %} <span class="badge bg-red-lt">not found</span>{% endif %}<div class="small text-secondary">{{ f.path }}</div></li>
+        {% empty %}<li class="list-group-item text-secondary">No folders yet.</li>{% endfor %}
+      </ul>
+      {% if is_admin %}
+      <div class="card-body border-top">
+        <form method="post">{% csrf_token %}
+          {% with form=folder_form %}{% include "core/_form.html" %}{% endwith %}
+          <p class="small text-secondary">Tip: sync the SharePoint folder to this computer with OneDrive ("Sync" or "Add shortcut to My files"), then paste the local path here. In File Explorer, Shift + right-click the folder and choose "Copy as path".</p>
+          <button class="btn btn-outline-primary">Add folder</button>
+        </form>
+      </div>
+      {% endif %}
+    </div>
+    <div class="card mt-3">
+      <div class="card-header"><h3 class="card-title">Or add individual files</h3></div>
+      <div class="card-body">
+        <form method="post" enctype="multipart/form-data">{% csrf_token %}
+          <input class="form-control mb-2" type="file" name="upload-files" multiple accept=".tif,.tiff,.jpg,.jpeg,.png,.pdf" aria-label="Scanned files">
+          <p class="small text-secondary">Copies go into scanledger's own Uploads folder. Then read the Uploads folder above.</p>
+          <button class="btn btn-outline-primary">Upload</button>
+        </form>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}

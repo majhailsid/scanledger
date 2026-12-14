@@ -1,0 +1,62 @@
+{% extends "core/base.html" %}
+{% block title %}Settings - scanledger{% endblock %}
+{% block content %}
+<h2>Settings</h2>
+{% if bitlocker == "off" %}<div class="alert alert-danger">BitLocker is <strong>off</strong> on this computer's C: drive. scanledger stores client names, phone numbers and page images. Turn on BitLocker (Settings &rarr; Privacy &amp; security &rarr; Device encryption / BitLocker) so the data is protected if the computer is lost or stolen.</div>
+{% elif bitlocker == "unknown" %}<div class="alert alert-warning">Could not confirm that disk encryption (BitLocker) is on. scanledger stores client details; make sure this computer's drive is encrypted.</div>
+{% else %}<div class="alert alert-success">BitLocker disk encryption is on.</div>{% endif %}
+<div class="row row-cards">
+  <div class="col-lg-6"><div class="card"><div class="card-header"><h3 class="card-title">Extraction</h3></div><div class="card-body">
+    <form method="post">{% csrf_token %}
+      {% include "core/_form.html" %}
+      <p class="small text-secondary">Prices are used for estimates and the spending cap. Check your provider's current prices.</p>
+      <button class="btn btn-primary">Save settings</button>
+    </form>
+  </div></div></div>
+  <div class="col-lg-6"><div class="card"><div class="card-header"><h3 class="card-title">Cloud API key (Hybrid mode)</h3></div><div class="card-body">
+    {% if not store_available %}<div class="alert alert-warning">No secure credential store is available, so a key cannot be saved on this computer.</div>{% endif %}
+    {% if masked_key %}
+      <p>A key is saved: <span class="font-monospace">{{ masked_key }}</span></p>
+      <form method="post">{% csrf_token %}<input type="hidden" name="action" value="delete_key"><button class="btn btn-outline-danger">Remove key</button></form>
+      <hr>
+      <p class="small text-secondary">Replace it:</p>
+    {% else %}
+      <p>No key saved. Hybrid mode is unavailable until you add one. Rules only works without a key.</p>
+    {% endif %}
+    <form method="post">{% csrf_token %}<input type="hidden" name="action" value="save_key">
+      {% with form=key_form %}{% include "core/_form.html" %}{% endwith %}
+      <p class="small text-secondary">Stored in Windows Credential Manager, never in scanledger's database, logs or exports.</p>
+      <button class="btn btn-outline-primary">Save key</button>
+    </form>
+  </div></div></div>
+  <div class="col-lg-6"><div class="card"><div class="card-header"><h3 class="card-title">Handwriting training examples</h3></div><div class="card-body">
+    <p><strong>{{ training_count }}</strong> example{{ training_count|pluralize }} saved from the review screen. Each is a handwritten box and the text a person typed for it.</p>
+    <p class="small text-secondary">Kept in <span class="font-monospace">{{ training_folder }}</span>. A few hundred are needed before fine-tuning the reader is worthwhile. The download holds client handwriting: keep it on encrypted storage.</p>
+    {% if training_count %}<a class="btn btn-outline-primary" href="{% url 'training_download' %}">Download training set (.zip)</a>{% endif %}
+  </div></div></div>
+  <div class="col-lg-6"><div class="card"><div class="card-header"><h3 class="card-title">Updates</h3></div><div class="card-body">
+    <p>This is scanledger <strong>{{ version }}</strong>.</p>
+    {% if update %}
+      <div class="alert alert-info">Version <strong>{{ update.version }}</strong> is available.{% if update.notes %}<div class="small mt-1">{{ update.notes|linebreaksbr }}</div>{% endif %}</div>
+      <form method="post">{% csrf_token %}<input type="hidden" name="action" value="install_update">
+        <p class="small text-secondary">scanledger closes while it installs and reopens by itself. Finish any review first.</p>
+        <button class="btn btn-primary">Install {{ update.version }}</button>
+      </form>
+    {% else %}
+      <form method="post">{% csrf_token %}<input type="hidden" name="action" value="check_update"><button class="btn btn-outline-primary">Check for updates</button></form>
+    {% endif %}
+    <hr>
+    {% if masked_token %}
+      <p class="small">GitHub token saved: <span class="font-monospace">{{ masked_token }}</span></p>
+      <form method="post">{% csrf_token %}<input type="hidden" name="action" value="delete_update_token"><button class="btn btn-sm btn-outline-danger">Remove token</button></form>
+    {% else %}
+      <p class="small text-secondary">Only needed if updates come from a private GitHub repository.</p>
+      <form method="post">{% csrf_token %}<input type="hidden" name="action" value="save_update_token">
+        {% with form=token_form %}{% include "core/_form.html" %}{% endwith %}
+        <p class="small text-secondary">On GitHub: Settings &rarr; Developer settings &rarr; Fine-grained tokens. Give it access to the scanledger repository only, with Contents: Read-only. Stored in Windows Credential Manager.</p>
+        <button class="btn btn-outline-primary">Save token</button>
+      </form>
+    {% endif %}
+  </div></div></div>
+</div>
+{% endblock %}

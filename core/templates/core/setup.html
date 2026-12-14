@@ -1,0 +1,14 @@
+{% extends "core/base.html" %}
+{% block title %}Set up scanledger{% endblock %}
+{% block content %}
+<div class="row justify-content-center"><div class="col-md-6">
+<div class="card"><div class="card-body">
+  <h2>Welcome to scanledger</h2>
+  <p class="text-secondary">Create the administrator account. Use a password of at least 12 characters that you don't use anywhere else. There is no password recovery, so keep it safe.</p>
+  <form method="post">{% csrf_token %}
+    {% include "core/_form.html" %}
+    <button class="btn btn-primary">Create administrator</button>
+  </form>
+</div></div>
+</div></div>
+{% endblock %}

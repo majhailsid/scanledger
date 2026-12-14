@@ -1,0 +1,11 @@
+{% extends "core/base.html" %}
+{% block title %}Edit {{ tpl.name }} - scanledger{% endblock %}
+{% block content %}
+<a href="{% url 'templates' %}" class="btn btn-sm btn-outline-secondary mb-3">&larr; Templates</a>
+<h2>{{ tpl.name }}</h2>
+{% if errors %}<div class="alert alert-danger"><strong>The template was not saved:</strong><ul class="mb-0">{% for e in errors %}<li>{{ e }}</li>{% endfor %}</ul></div>{% endif %}
+<form method="post">{% csrf_token %}
+  <textarea name="yaml_text" class="form-control font-monospace sl-yaml" rows="32" spellcheck="false" aria-label="Template YAML">{{ form.yaml_text.value }}</textarea>
+  <button class="btn btn-primary mt-2">Check and save</button>
+</form>
+{% endblock %}

@@ -1,0 +1,7 @@
+{% extends "core/base.html" %}
+{% block title %}Run {{ run.pk }} - scanledger{% endblock %}
+{% block content %}
+<a href="{% url 'import' %}" class="btn btn-sm btn-outline-secondary mb-3">&larr; Import</a>
+<h2>Run #{{ run.pk }}: {{ run.folder }}{% if run.subpath %} / {{ run.subpath }}{% endif %}</h2>
+<div id="run-status">{% include "core/_run_status.html" %}</div>
+{% endblock %}

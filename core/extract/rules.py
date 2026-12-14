@@ -1,0 +1,509 @@
+"""Rules extractor: free, local, explainable.
+
+For each field the template lists label words ("Phone", "Serial no", ...).
+The extractor finds those labels in the OCR lines and reads the value written
+after the label (or on the next line), then checks the value has the right
+shape (a phone number, a date...). Typed fields with no label found fall back
+to a pattern search with lower confidence.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from ..template_schema import FieldSpec, RecordTypeSpec, TemplateSpec
+from . import normalize as nz
+from .base import FieldDraft, PageInput, RecordDraft
+
+FALLBACK_FACTOR = 0.6
+WEAK_LABEL_FACTOR = 0.7
+FILENAME_CONFIDENCE = 0.95  # file and folder names are typed by people
+
+# Column headings found on most business forms. A "value" that is only one of
+# these (or one of the template's own labels) is a heading, not a value.
+COMMON_HEADINGS = [
+    "ship to", "bill to", "sold to", "address", "street number", "street name", "customer name",
+    "billing address", "billing address if different", "service address", "description", "qty",
+    "quantity", "rate", "amount", "total", "subtotal", "price", "unit price", "date", "phone",
+    "email", "name", "city", "postal code", "province", "item", "activity", "notes", "signature",
+]  # label inside a sentence/heading, no ":" after it
+AMBIGUOUS_DATE_FACTOR = 0.7
+
+
+@dataclass
+class Candidate:
+    value: str
+    confidence: float
+    page_index: int
+    box: list[int]
+    evidence: str
+    labelled: bool
+    order: int  # reading order on the page
+    strong: bool = False  # label starts the line and is followed by ':' etc. or stands alone
+
+
+def _label_regex(label: str) -> re.Pattern:
+    words = [re.escape(w) for w in label.lower().split()]
+    body = r"[\s.]*".join(words)
+    return re.compile(rf"(?<![a-z0-9]){body}(?![a-z0-9])\s*[:#.\-=]*\s*", re.I)
+
+
+_LABEL_CACHE: dict[str, re.Pattern] = {}
+
+
+def label_regex(label: str) -> re.Pattern:
+    if label not in _LABEL_CACHE:
+        _LABEL_CACHE[label] = _label_regex(label)
+    return _LABEL_CACHE[label]
+
+
+LETTERHEAD = re.compile(r"www\.|\.(?:com|ca|net)\b|\bfax\b", re.I)
+
+
+def typed_value(spec: FieldSpec, text: str) -> tuple[str | None, float]:
+    """Pull a value of the field's type out of ``text``. Returns (value, factor)."""
+    if spec.pattern:
+        m = re.search(spec.pattern, text)
+        if not m:
+            return None, 0
+        return nz.clean_text(m.group(1) if m.groups() else m.group(0)), 1.0
+    t = spec.type
+    if t == "phone":
+        return nz.find_phone(text), 1.0
+    if t == "email":
+        return nz.find_email(text), 1.0
+    if t == "date":
+        iso, ambiguous = nz.parse_date(text)
+        return iso, (AMBIGUOUS_DATE_FACTOR if ambiguous else 1.0)
+    if t == "number":
+        return nz.find_number(text), 1.0
+    if t == "choice":
+        return nz.match_choice(text, spec.choices), 1.0
+    if t == "address":
+        found = nz.find_address(text)
+        if found:
+            return found, 1.0
+        cleaned = nz.clean_text(text, 200)
+        return (cleaned, 0.8) if len(cleaned) >= 5 else (None, 0)
+    cleaned = nz.clean_text(text)
+    # Text after a label must look like content, not another label.
+    if len(cleaned) < 2 or cleaned.endswith(":"):
+        return None, 0
+    return cleaned, 0.9
+
+
+def _line_conf(line: dict) -> float:
+    return max(0.0, min(1.0, float(line.get("conf", 0)) / 100.0))
+
+
+def _compact(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def heading_set(template: TemplateSpec) -> frozenset[str]:
+    words = set(COMMON_HEADINGS)
+    for rt in template.record_types.values():
+        for f in rt.fields.values():
+            words.update(f.labels)
+            words.add(f.label)
+    return frozenset(c for c in (_compact(w) for w in words) if len(c) >= 3)
+
+
+def looks_like_heading(value: str, headings: frozenset[str]) -> bool:
+    """True for values such as "Ship To", "ADDRESS" or "BILLING ADDRESS IF DIFFERENT"."""
+    words = value.split()
+    if not words or len(words) > 6:
+        return False
+    c = _compact(value)
+    if c in headings:
+        return True
+    # A heading followed by a little noise, e.g. "CUSTOMER NAME: , Fa".
+    first = _compact(" ".join(words[:3]))
+    return any(first.startswith(h) and len(h) >= 6 for h in headings) and len(c) <= len(first) + 4
+
+
+def _value_line(lines: list[dict], li: int) -> dict | None:
+    """Where a lone label's value is: the nearest line to its right on the same row
+    (two-column forms such as permits), else the next line."""
+    x, y, w, h = lines[li]["box"]
+    beside = []
+    for other in lines:
+        ox, oy, ow, oh = other["box"]
+        overlap = min(y + h, oy + oh) - max(y, oy)
+        if other is not lines[li] and ox >= x + w - 2 and overlap >= 0.5 * min(h, oh):
+            beside.append(other)
+    if beside:
+        return min(beside, key=lambda other: other["box"][0])
+    return lines[li + 1] if li + 1 < len(lines) else None
+
+
+def find_candidates(
+    spec: FieldSpec,
+    page: PageInput,
+    own: nz.OwnDetails | None = None,
+    headings: frozenset[str] = frozenset(),
+) -> list[Candidate]:
+    """Labelled candidates first, in reading order; then unlabelled fallbacks."""
+    labelled: list[Candidate] = []
+    used_lines: set[int] = set()
+    labels = sorted(spec.labels, key=len, reverse=True)
+    for li, line in enumerate(page.lines):
+        text = line["text"]
+        for label in labels:
+            m = label_regex(label).search(text)
+            if not m:
+                continue
+            after = text[m.end():]
+            at_start = not text[: m.start()].strip()
+            separated = any(ch in m.group(0) for ch in ":#-=")
+            value, factor = typed_value(spec, after) if after.strip() else (None, 0)
+            source = line
+            strong = at_start and separated
+            nxt = _value_line(page.lines, li) if value is None else None
+            if nxt is not None:
+                value, factor = typed_value(spec, nxt["text"])
+                source = nxt
+                strong = at_start and not after.strip()  # label alone, value beside or below
+            if value and not strong and spec.type in ("text", "name", "number", "choice"):
+                # e.g. a heading "CLIENT FOLDER" matching the label "client"
+                factor *= WEAK_LABEL_FACTOR
+            if value:
+                labelled.append(
+                    Candidate(
+                        value=value,
+                        confidence=_line_conf(source) * factor,
+                        page_index=page.index,
+                        box=list(source["box"]),
+                        evidence=source["text"][:300],
+                        labelled=True,
+                        order=li,
+                        strong=strong,
+                    )
+                )
+                used_lines.add(li)
+            break  # longest matching label wins for this line
+
+    fallbacks: list[Candidate] = []
+    if spec.type in ("phone", "email", "date", "address") and not spec.pattern:
+        for li, line in enumerate(page.lines):
+            if li in used_lines:
+                continue
+            if spec.type == "phone" and LETTERHEAD.search(line["text"]):
+                continue  # "www.exampleroofing.com / 604-555-0100 / fax ..." is the sender's, not the customer's
+            value, factor = typed_value(spec, line["text"])
+            if spec.type == "address" and factor < 1.0:
+                continue  # free text is only an address when labelled
+            if value:
+                fallbacks.append(
+                    Candidate(
+                        value=value,
+                        confidence=_line_conf(line) * factor * FALLBACK_FACTOR,
+                        page_index=page.index,
+                        box=list(line["box"]),
+                        evidence=line["text"][:300],
+                        labelled=False,
+                        order=li,
+                    )
+                )
+    found = labelled + fallbacks
+    if own:
+        found = [c for c in found if not own.matches(c.value)]
+    if headings and spec.type in ("text", "name", "address"):
+        found = [c for c in found if not looks_like_heading(c.value, headings)]
+    return found
+
+
+def _draft(c: Candidate) -> FieldDraft:
+    return FieldDraft(
+        value=c.value,
+        confidence=round(c.confidence, 3),
+        page_index=c.page_index,
+        box=c.box,
+        evidence=c.evidence,
+    )
+
+
+SKIPPED = "skipped"
+
+
+def is_skipped(template: TemplateSpec, text: str) -> bool:
+    """A page with one of the template's skip words (e.g. a supplier's packing slip) is not about the customer."""
+    low = text.lower()
+    return any(label_regex(word).search(low) for word in template.skip_pages)
+
+
+def detect_page_types(template: TemplateSpec, page: PageInput) -> list[str]:
+    text = page.text.lower()
+    found = []
+    for key, rt in template.record_types.items():
+        if rt.scope != "page" or rt.mode != "fields":
+            continue
+        if any(label_regex(word).search(text) for word in rt.detect):
+            found.append(key)
+    return found
+
+
+def _norm_key(value: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+def extract_file_record(
+    rt: RecordTypeSpec,
+    pages: list[PageInput],
+    own: nz.OwnDetails | None = None,
+    headings: frozenset[str] = frozenset(),
+) -> RecordDraft | None:
+    """One record per file (e.g. the customer), searched across all pages.
+
+    Earlier pages (the folder cover) are preferred: a labelled value on the
+    cover beats a labelled value deeper in the file.
+    """
+    record = RecordDraft(record_type=rt.key, page_index=0)
+    for fkey, spec in rt.fields.items():
+        cands: list[Candidate] = []
+        for page in pages:
+            cands.extend(find_candidates(spec, page, own, headings))
+        if not cands:
+            continue
+
+        def rank(c: Candidate) -> tuple:
+            return (not c.labelled, not c.strong, c.page_index > 0, -c.confidence, c.page_index, c.order)
+
+        cands.sort(key=rank)
+        record.fields[fkey] = _draft(cands[0])
+        if spec.multiple:
+            seen = {_norm_key(cands[0].value)}
+            extras = []
+            for c in cands[1:]:
+                k = _norm_key(c.value)
+                looks_right = spec.type != "address" or nz.find_address(c.value) is not None
+                if c.labelled and looks_right and k not in seen and len(extras) < 4:
+                    seen.add(k)
+                    extras.append(_draft(c))
+            if extras:
+                record.extra[fkey] = extras
+    if record.page_index is not None and record.fields:
+        first = min(f.page_index for f in record.fields.values() if f.page_index is not None)
+        record.page_index = first
+    return record if record.fields else None
+
+
+def extract_page_records(
+    rt: RecordTypeSpec,
+    page: PageInput,
+    own: nz.OwnDetails | None = None,
+    headings: frozenset[str] = frozenset(),
+) -> list[RecordDraft]:
+    per_field = {fkey: find_candidates(spec, page, own, headings) for fkey, spec in rt.fields.items()}
+    labelled = {}
+    for k, v in per_field.items():
+        lab = [c for c in v if c.labelled]
+        strong = [c for c in lab if c.strong]
+        labelled[k] = strong or lab  # ignore headings/sentences when real "Label:" lines exist
+    count = 1
+    if rt.anchor:
+        count = max(1, len(labelled.get(rt.anchor, [])))
+    records = []
+    for i in range(count):
+        rec = RecordDraft(record_type=rt.key, page_index=page.index)
+        for fkey, cands in per_field.items():
+            lab = labelled[fkey]
+            if len(lab) > i:
+                rec.fields[fkey] = _draft(lab[i])
+            elif len(lab) == 1:
+                rec.fields[fkey] = _draft(lab[0])  # shared value, e.g. one test date
+            elif i == 0 and cands and rt.fields[fkey].required:
+                # Unlabelled guess (e.g. the first date on the page) only for
+                # required fields; optional ones stay empty rather than wrong.
+                rec.fields[fkey] = _draft(cands[0])
+        if rec.fields:
+            records.append(rec)
+    return records
+
+
+SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+|\n")
+
+
+def extract_sentences(rt: RecordTypeSpec, page: PageInput) -> list[RecordDraft]:
+    """Each sentence containing a keyword becomes a record, quoted word for word."""
+    records = []
+    seen: set[str] = set()
+    text_key = next(iter(rt.fields), "text")
+    patterns = [label_regex(k) for k in rt.keywords]
+    for line in page.lines:
+        for sentence in SENTENCE_SPLIT.split(line["text"]):
+            sentence = sentence.strip()
+            if len(sentence) < 8 or not any(p.search(sentence) for p in patterns):
+                continue
+            key = _norm_key(sentence)
+            if key in seen:
+                continue
+            seen.add(key)
+            records.append(
+                RecordDraft(
+                    record_type=rt.key,
+                    page_index=page.index,
+                    fields={
+                        text_key: FieldDraft(
+                            value=sentence[:500],
+                            confidence=round(_line_conf(line), 3),
+                            page_index=page.index,
+                            box=list(line["box"]),
+                            evidence=line["text"][:300],
+                        )
+                    },
+                )
+            )
+    return records
+
+
+def from_names(template: TemplateSpec, rel_path: str, own: nz.OwnDetails | None = None) -> dict[str, FieldDraft]:
+    """Values from the file name, or the nearest folder name, using the
+    template's ``filename_pattern`` (e.g. "1234-56 AVE(JANE SMITH 604-555-0142)").
+
+    Generic names such as "Image (2)" are skipped.
+    """
+    pattern = template.filename_pattern
+    rt = template.record_types.get(template.customer_record or "")
+    if not pattern or not rt or not rel_path:
+        return {}
+    from pathlib import PurePosixPath
+
+    from ..naming import is_generic_name
+
+    parts = PurePosixPath(rel_path.replace("\\", "/")).parts
+    names = [PurePosixPath(parts[-1]).stem] + list(reversed(parts[:-1]))
+    for name in names:
+        if is_generic_name(name):
+            continue
+        m = pattern.search(name)
+        if not m:
+            continue
+        found: dict[str, FieldDraft] = {}
+        for key, raw in m.groupdict().items():
+            spec = rt.fields[key]
+            raw = (raw or "").strip(" -_,.")
+            value, factor = typed_value(spec, raw) if raw else (None, 0)
+            if spec.type in ("name", "text", "address") and raw:
+                value, factor = nz.clean_text(raw), 1.0  # people type these; keep as written
+            if value and not (own and own.matches(value)):
+                found[key] = FieldDraft(
+                    value=value,
+                    confidence=round(FILENAME_CONFIDENCE * factor, 3),
+                    page_index=None,
+                    box=None,
+                    evidence=f"File name: {name}"[:300],
+                    extractor="filename",
+                )
+        # A phone number anywhere in the name, e.g. "(JOHN DOE) 604-555-0177".
+        for key, spec in rt.fields.items():
+            if spec.type == "phone" and key not in found:
+                phone = nz.find_phone(name)
+                if phone and not (own and own.matches(phone)):
+                    found[key] = FieldDraft(
+                        value=phone, confidence=FILENAME_CONFIDENCE, page_index=None, box=None,
+                        evidence=f"File name: {name}"[:300], extractor="filename",
+                    )
+        if found:
+            return found
+    return {}
+
+
+def _merge_names(rt: RecordTypeSpec, rec: RecordDraft | None, named: dict[str, FieldDraft]) -> RecordDraft | None:
+    """Values typed into file and folder names win over values read from pages.
+
+    For fields that allow several values (site addresses), the page value is
+    kept as an extra value.
+    """
+    if not named:
+        return rec
+    rec = rec or RecordDraft(record_type=rt.key, page_index=0)
+    for fkey, fd in named.items():
+        cur = rec.fields.get(fkey)
+        spec = rt.fields[fkey]
+        if (
+            cur is not None
+            and spec.multiple
+            and _norm_key(cur.value) != _norm_key(fd.value)
+            and (spec.type != "address" or nz.find_address(cur.value))
+        ):
+            rec.extra.setdefault(fkey, []).insert(0, cur)
+        rec.fields[fkey] = fd
+    return rec
+
+
+def extract(
+    template: TemplateSpec,
+    pages: list[PageInput],
+    own: nz.OwnDetails | None = None,
+    rel_path: str = "",
+) -> tuple[list[RecordDraft], dict[int, list[str]]]:
+    """Run the rules over a whole client file.
+
+    Returns the record drafts and, per page index, the detected page types.
+    """
+    headings = heading_set(template)
+    records: list[RecordDraft] = []
+    page_types: dict[int, list[str]] = {}
+    usable = []
+    for page in (p for p in pages if not p.blank and p.lines):
+        if is_skipped(template, page.text):
+            page_types[page.index] = [SKIPPED]
+        else:
+            usable.append(page)
+            page_types[page.index] = detect_page_types(template, page)
+
+    for key, rt in template.record_types.items():
+        if rt.scope == "file":
+            rec = extract_file_record(rt, usable, own, headings)
+            if key == template.customer_record:
+                rec = _merge_names(rt, rec, from_names(template, rel_path, own))
+            if rec:
+                records.append(rec)
+        elif rt.mode == "sentences":
+            for page in usable:
+                records.extend(extract_sentences(rt, page))
+        else:
+            for page in usable:
+                if key in page_types.get(page.index, []):
+                    records.extend(extract_page_records(rt, page, own, headings))
+    return records, page_types
+
+
+def pages_needing_cloud(
+    template: TemplateSpec,
+    pages: list[PageInput],
+    records: list[RecordDraft],
+    page_types: dict[int, list[str]],
+    threshold: float,
+    low_ocr_conf: float,
+) -> set[int]:
+    """Pages the rules could not read confidently (hybrid mode sends these)."""
+    need: set[int] = set()
+    by_index = {p.index: p for p in pages}
+
+    for page in pages:
+        if page.blank or SKIPPED in page_types.get(page.index, []):
+            continue
+        if not page.lines or page.ocr_conf < low_ocr_conf:
+            need.add(page.index)
+
+    for key, rt in template.record_types.items():
+        required = [k for k, f in rt.fields.items() if f.required]
+        if rt.scope == "file":
+            rec = next((r for r in records if r.record_type == key), None)
+            weak = rec is None or any(
+                k not in rec.fields or rec.fields[k].confidence < threshold for k in required
+            )
+            if weak:
+                # The customer's details are normally on the cover (first non-blank page).
+                first = next((p.index for p in pages if not p.blank), None)
+                if first is not None:
+                    need.add(first)
+        elif rt.mode == "fields":
+            for rec in (r for r in records if r.record_type == key):
+                if any(k not in rec.fields or rec.fields[k].confidence < threshold for k in required):
+                    if rec.page_index is not None and rec.page_index in by_index:
+                        need.add(rec.page_index)
+    return need

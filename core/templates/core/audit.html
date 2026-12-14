@@ -1,0 +1,11 @@
+{% extends "core/base.html" %}
+{% block title %}Audit log - scanledger{% endblock %}
+{% block content %}
+<h2>Audit log</h2>
+<div class="card"><div class="table-responsive"><table class="table card-table table-sm">
+  <thead><tr><th>When</th><th>User</th><th>Action</th><th>Detail</th></tr></thead>
+  <tbody>{% for e in page %}<tr><td class="text-secondary">{{ e.at|date:"Y-m-d H:i:s" }}</td><td>{{ e.username|default:"-" }}</td><td>{{ e.action }}</td><td class="small">{{ e.detail }}</td></tr>{% endfor %}</tbody>
+</table></div>
+{% if page.has_other_pages %}<div class="card-footer">{% if page.has_previous %}<a href="?page={{ page.previous_page_number }}">Newer</a>{% endif %} Page {{ page.number }} of {{ page.paginator.num_pages }} {% if page.has_next %}<a href="?page={{ page.next_page_number }}">Older</a>{% endif %}</div>{% endif %}
+</div>
+{% endblock %}

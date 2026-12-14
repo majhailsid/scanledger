@@ -1,0 +1,94 @@
+# Generic client file
+# A starting point for any business: who the client is, how to reach them,
+# dated documents in the file, and any follow-up the paperwork mentions.
+
+name: Generic client file
+description: >
+  Client name, contact details and address from the first pages, every dated
+  document in the file, and sentences that mention follow-up work.
+
+customer_name: client.name
+site_address: client.address
+
+record_types:
+  client:
+    label: Client
+    scope: file
+    fields:
+      name:
+        label: Client name
+        type: name
+        labels: [client, customer, name, account name, bill to]
+        required: true
+      contact_person:
+        label: Contact person
+        type: name
+        labels: [contact, attention, attn]
+      phone:
+        label: Phone
+        type: phone
+        labels: [phone, tel, telephone, cell, mobile]
+      email:
+        label: Email
+        type: email
+        labels: [email, e-mail]
+      address:
+        label: Address
+        type: address
+        labels: [address, street, location]
+        multiple: true
+
+  document:
+    label: Dated document
+    detect: [invoice, receipt, statement, agreement, contract, report, letter, order]
+    fields:
+      date:
+        label: Date
+        type: date
+        labels: [date, dated, issued]
+        required: true
+      summary:
+        label: Description
+        type: text
+        labels: [description, re, subject, regarding, details]
+      reference:
+        label: Reference no.
+        type: text
+        labels: [invoice no, reference, ref, number, no]
+
+  follow_up:
+    label: Follow-up mentioned
+    mode: sentences
+    keywords: [follow up, follow-up, recommend, renew, renewal, due, expires, next visit]
+
+last_work:
+  record_type: document
+  date_field: date
+  summary_field: summary
+
+opportunities:
+  - id: inactive_client
+    label: No activity for 2+ years
+    type: lapsed_service
+    record_type: document
+    date_field: date
+    months: 24
+
+  - id: follow_up
+    label: Follow-up mentioned in file
+    type: recommendation
+    record_type: follow_up
+    text_field: text
+
+suggested_name: "{customer} - {site}"
+
+export:
+  columns:
+    - {header: Client, value: client.name}
+    - {header: Contact person, value: client.contact_person}
+    - {header: Phone, value: client.phone}
+    - {header: Email, value: client.email}
+    - {header: Address, value: site}
+    - {header: Last document date, value: last_work.date}
+    - {header: Last document, value: last_work.summary}
+    - {header: Opportunities, value: "opportunities:"}

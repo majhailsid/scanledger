@@ -1,0 +1,15 @@
+{% extends "core/base.html" %}
+{% block title %}Export - scanledger{% endblock %}
+{% block content %}
+<h2>Export call list (Excel)</h2>
+<div class="alert alert-warning">{{ dnc_warning }}</div>
+<div class="row"><div class="col-lg-6">
+<div class="card"><div class="card-body">
+  <p>{{ ready }} client file(s) are ready. Values that weren't confidently read or reviewed are marked in the <strong>Needs check</strong> column.</p>
+  <form method="post">{% csrf_token %}
+    {% include "core/_form.html" %}
+    <button class="btn btn-primary">Download .xlsx</button>
+  </form>
+</div></div>
+</div></div>
+{% endblock %}

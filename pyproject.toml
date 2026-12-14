@@ -1,0 +1,27 @@
+[project]
+name = "scanledger"
+version = "0.1.0"
+description = "Turn scanned client files into a reviewed, opportunity-ranked call list."
+requires-python = ">=3.11"
+readme = "README.md"
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "scanledger.test_settings"
+python_files = ["test_*.py"]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "S"]
+ignore = ["S101", "S311", "S603", "S607", "S404", "SIM108", "SIM102", "SIM105", "SIM115", "UP031", "E501"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "SIM115", "B"]
+"packaging/*" = ["F821"]
+
+[tool.bandit]
+exclude_dirs = ["tests", "venv", ".venv"]

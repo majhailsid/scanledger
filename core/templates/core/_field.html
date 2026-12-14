@@ -1,0 +1,40 @@
+{% load core_tags %}{% with f=item.field %}
+<div class="sl-field{% if f.status == 'proposed' and f.confidence < threshold or f.status == 'deferred' %} sl-attention{% endif %}" id="field-{{ f.pk }}">
+  <form hx-post="{% url 'field_action' f.pk %}" hx-target="#field-{{ f.pk }}" hx-swap="outerHTML" class="d-flex flex-column gap-1">
+    <div class="d-flex align-items-center gap-2">
+      <label class="form-label m-0 fw-bold" for="v-{{ f.pk }}">{{ item.label }}</label>
+      {% if f.status == 'proposed' %}{% if f.confidence < threshold %}<span class="badge sl-amber">Needs check</span>{% else %}<span class="badge bg-secondary-lt">Not reviewed</span>{% endif %}
+      {% elif f.status == 'deferred' %}<span class="badge sl-amber">Deferred</span>
+      {% elif f.status == 'unreadable' %}<span class="badge bg-red-lt">Unreadable</span>
+      {% else %}<span class="badge bg-green-lt">{{ f.get_status_display }}</span>{% endif %}
+      <span class="small text-secondary">{{ f.confidence|pct }} &middot; {{ f.extractor }}</span>
+      {% if f.page %}<a class="small ms-auto" href="?page={{ f.page.number }}&field={{ f.pk }}" hx-get="{% url 'file_detail' sf.pk %}?viewer=1&page={{ f.page.number }}&field={{ f.pk }}" hx-target="#viewer" hx-swap="innerHTML">View on page {{ f.page.number }}</a>{% endif %}
+    </div>
+    <input id="v-{{ f.pk }}" name="value" class="form-control form-control-sm{% if 'serial' in f.key or 'number' in f.key or item.type == 'phone' %} font-monospace{% endif %}{% if error %} is-invalid{% endif %}" value="{% if error %}{{ typed }}{% else %}{{ f.value }}{% endif %}" autocomplete="off"{% if error %} autofocus aria-describedby="err-{{ f.pk }}"{% endif %}>
+    {% if error %}<div class="invalid-feedback d-block" id="err-{{ f.pk }}">{{ error }}</div>{% endif %}
+    {% if f.evidence and f.extractor != 'cloud' %}<div class="small text-secondary text-truncate" title="{{ f.evidence }}">Read from: &ldquo;{{ f.evidence|truncatechars:90 }}&rdquo;</div>{% endif %}
+    <div class="d-flex gap-1">
+      <button class="btn btn-sm btn-primary" name="action" value="save">Save</button>
+      <button class="btn btn-sm btn-outline-success" name="action" value="approve">Approve</button>
+      <button class="btn btn-sm btn-outline-secondary" name="action" value="unreadable">Unreadable</button>
+      <button class="btn btn-sm btn-outline-secondary" name="action" value="defer">Defer</button>
+    </div>
+  </form>
+  {% if f.lines %}
+  <div class="sl-hw mt-2">
+    <div class="small text-secondary">Handwriting as the reader saw it:</div>
+    {% for line in f.lines %}<img src="{% url 'field_line_image' f.pk forloop.counter0 %}" alt="Handwritten box {{ forloop.counter }}, read as: {{ line.text }}" class="sl-hw-line">{% endfor %}
+    <div id="train-{{ f.pk }}">
+      {% if f.untrained_lines and f.status != 'approved' and f.status != 'unreadable' %}
+      <p class="small mb-1">Did the reader get this wrong? Add these boxes to the training examples, so it can learn your team's handwriting.</p>
+      <button type="button" class="btn btn-sm btn-outline-primary" hx-get="{% url 'field_train' f.pk %}" hx-target="#train-{{ f.pk }}" hx-swap="innerHTML">Add to training examples</button>
+      {% elif not f.untrained_lines %}<div class="small text-secondary">In the training examples.</div>{% endif %}
+    </div>
+  </div>
+  {% endif %}
+</div>
+{% if oob %}
+<span id="needs-count" hx-swap-oob="true" class="badge {% if sf.needs_check_count %}sl-amber{% else %}bg-green-lt{% endif %}">{% if sf.needs_check_count %}{{ sf.needs_check_count }} to check{% else %}Checked{% endif %}</span>
+<div id="opps" hx-swap-oob="true">{% include "core/_opps.html" %}</div>
+{% endif %}
+{% endwith %}

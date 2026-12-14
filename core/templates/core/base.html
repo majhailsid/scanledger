@@ -1,0 +1,45 @@
+{% load static %}<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false, "allowScriptTags": false, "selfRequestsOnly": true, "attributesToSettle": ["class", "width", "height"]}'>
+  <title>{% block title %}scanledger{% endblock %}</title>
+  <link rel="stylesheet" href="{% static 'core/vendor/tabler.min.css' %}">
+  <link rel="stylesheet" href="{% static 'core/app.css' %}">
+</head>
+<body hx-headers='{"X-CSRFToken": "{{ csrf_token }}"}'>
+<div class="page">
+  {% if user.is_authenticated %}
+  <header class="navbar navbar-expand-md d-print-none sl-nav">
+    <div class="container-xl">
+      <a class="navbar-brand fw-bold" href="{% url 'queue' %}">scanledger</a>
+      <ul class="navbar-nav me-auto">
+        <li class="nav-item"><a class="nav-link" href="{% url 'queue' %}">Queue</a></li>
+        <li class="nav-item"><a class="nav-link" href="{% url 'import' %}">Import</a></li>
+        <li class="nav-item"><a class="nav-link" href="{% url 'export' %}">Export call list</a></li>
+        {% if is_admin %}
+        <li class="nav-item"><a class="nav-link" href="{% url 'templates' %}">Templates</a></li>
+        <li class="nav-item"><a class="nav-link" href="{% url 'settings' %}">Settings</a></li>
+        <li class="nav-item"><a class="nav-link" href="{% url 'users' %}">Users</a></li>
+        <li class="nav-item"><a class="nav-link" href="{% url 'audit' %}">Audit log</a></li>
+        {% endif %}
+      </ul>
+      <span class="text-secondary me-3">{{ user.username }}{% if is_admin %} (admin){% endif %}</span>
+      <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button class="btn btn-sm btn-outline-secondary">Lock / sign out</button></form>
+    </div>
+  </header>
+  {% endif %}
+  <div class="page-wrapper">
+    <div class="{% block container %}container-xl{% endblock %} py-3">
+      {% for message in messages %}
+      <div class="alert alert-{% if message.tags == 'error' %}danger{% else %}{{ message.tags }}{% endif %}" role="alert">{{ message }}</div>
+      {% endfor %}
+      {% block content %}{% endblock %}
+    </div>
+  </div>
+</div>
+<script src="{% static 'core/vendor/htmx.min.js' %}" nonce="{{ csp_nonce }}"></script>
+<script src="{% static 'core/app.js' %}" nonce="{{ csp_nonce }}"></script>
+</body>
+</html>

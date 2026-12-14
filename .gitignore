@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+build/
+dist/
+packaging/tesseract/
+*.sqlite3
+*.log
+.env
+scanledger/VERSION
