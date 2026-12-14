@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import ssl
 import subprocess  # nosec B404
 import sys
 import threading
@@ -23,6 +24,8 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+
+import truststore
 
 from scanledger.paths import bundle_dir, data_dir
 
@@ -70,7 +73,10 @@ def _get(url: str, accept: str) -> bytes:
         # Unredirected: asset downloads redirect to a signed storage URL that must not get the token.
         req.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:  # noqa: S310  # nosec B310
+        # The operating system's own certificate check: Python's built-in one reads the Windows
+        # store directly and fails where Windows has not yet fetched GitHub's root certificate.
+        ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        with urllib.request.urlopen(req, timeout=TIMEOUT, context=ctx) as resp:  # noqa: S310  # nosec B310
             return resp.read()
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403, 404):

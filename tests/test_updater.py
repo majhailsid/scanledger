@@ -77,7 +77,9 @@ def test_public_repository_needs_no_token(admin, monkeypatch):
         def __exit__(self, *a): return False
         def read(self): return b'{"tag_name": "v0.1.57", "assets": []}'
 
-    monkeypatch.setattr(updater.urllib.request, "urlopen", lambda req, timeout: seen.append(req) or Resp())
+    monkeypatch.setattr(updater.urllib.request, "urlopen", lambda req, timeout, context: seen.append((req, context)) or Resp())
     with pytest.raises(updater.UpdateError, match="missing its installer"):
         updater.latest_release()
-    assert seen and not seen[0].unredirected_hdrs
+    req, context = seen[0]
+    assert not req.unredirected_hdrs
+    assert isinstance(context, updater.truststore.SSLContext)  # Windows' own certificate check
