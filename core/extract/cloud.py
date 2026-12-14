@@ -56,7 +56,9 @@ def build_schema(template: TemplateSpec) -> dict:
         for k in rt.fields:
             if k not in keys:
                 keys.append(k)
-    nullable = {"anyOf": [{"type": "string"}, {"type": "null"}]}
+    # Plain strings, "" when missing: the API allows at most 16 union-typed
+    # (string-or-null) fields per schema, and a template easily has more.
+    nullable = {"type": "string"}
     return {
         "type": "object",
         "properties": {
@@ -87,7 +89,7 @@ def build_instructions(template: TemplateSpec, page_number: int) -> str:
     lines = [
         "You are reading one scanned page from a business's paper client file.",
         "Transcribe values exactly as written on the page, including handwriting.",
-        "Never guess or invent a value: use null when a value is missing or unreadable.",
+        "Never guess or invent a value: use an empty string when a value is missing or unreadable.",
         "Write dates as YYYY-MM-DD. Write phone numbers as written. Keep serial numbers exact.",
         "Return one record per item found (for example one record per backflow assembly).",
         f"This is page {page_number} of the file. Record types to look for:",
@@ -103,7 +105,7 @@ def build_instructions(template: TemplateSpec, page_number: int) -> str:
         scope = "one per file, usually on the cover page" if rt.scope == "file" else "zero or more per page"
         fields = "; ".join(f"{k} = {f.label} ({f.type})" for k, f in rt.fields.items())
         lines.append(f"- {rt.key} ({rt.label}, {scope}): {fields}")
-    lines.append("For each record, set only the fields that belong to its record type; others null.")
+    lines.append("For each record, set only the fields that belong to its record type; leave the others empty.")
     return "\n".join(lines)
 
 
@@ -158,6 +160,10 @@ def extract_page(
         raise CloudError(f"Unknown cloud model '{model}'. Check Settings.") from exc
     except anthropic.RateLimitError as exc:
         raise CloudError("The cloud service is rate limiting requests. Try again later.") from exc
+    except anthropic.BadRequestError as exc:
+        # The API's reason (e.g. "credit balance is too low"); it never contains the key.
+        reason = (exc.body or {}).get("error", {}).get("message", "") if isinstance(exc.body, dict) else ""
+        raise CloudError(f"The cloud service rejected the request (400): {reason[:300] or 'no reason given'}") from exc
     except anthropic.APIStatusError as exc:
         raise CloudError(f"Cloud service error ({exc.status_code}).") from exc
     except anthropic.APIConnectionError as exc:

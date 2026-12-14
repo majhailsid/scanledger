@@ -1,8 +1,10 @@
+import json
 from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
 from django.contrib.auth import get_user_model
+from PIL import Image
 
 from core import pipeline
 from core.extract import cloud
@@ -99,6 +101,27 @@ def test_schema_is_strict():
     item = schema["properties"]["records"]["items"]
     assert item["additionalProperties"] is False
     assert set(item["properties"]["values"]["required"]) == set(item["properties"]["values"]["properties"])
+    # The API rejects (400) a schema with more than 16 union-typed fields.
+    assert "anyOf" not in json.dumps(schema) and '"null"' not in json.dumps(schema)
+
+
+def test_rejected_request_shows_the_reason(monkeypatch):
+    import anthropic
+    import httpx2 as httpx
+
+    body = {"type": "error", "error": {"type": "invalid_request_error", "message": "Your credit balance is too low"}}
+
+    class Rejecting:
+        def create(self, **kw):
+            req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+            raise anthropic.BadRequestError("400", response=httpx.Response(400, request=req), body=body)
+
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(messages=Rejecting()))
+    from core.template_schema import parse
+
+    spec = parse(open("core/sample_templates/field_service.yaml").read())
+    with pytest.raises(cloud.CloudError, match="credit balance is too low"):
+        cloud.extract_page(spec, Image.new("L", (100, 100), 255), 0, "sk-ant-x", "claude-haiku-5-5", Decimal(1), Decimal(1))
 
 
 def test_review_correction_and_validation(client, tmp_path):
