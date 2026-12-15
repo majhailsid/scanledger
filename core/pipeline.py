@@ -147,6 +147,8 @@ def process_file(sf: SourceFile, spec: TemplateSpec) -> list[int]:
     max_px = int(conf.get("page_image_max_px") or 1800)
     low_conf = float(conf.get("low_ocr_conf") or 60)
     read_forms = bool(spec.forms) and handwriting.available()
+    # Ignored forms are recognised with OCR alone, so they are skipped even without the handwriting reader.
+    look_for = spec.forms if read_forms else [f for f in spec.forms if f.ignore]
     handwritten: dict[int, list[RecordDraft]] = {}
 
     with transaction.atomic():
@@ -182,10 +184,17 @@ def process_file(sf: SourceFile, spec: TemplateSpec) -> list[int]:
             item = ln.as_json()
             item["box"] = [round(v * scale) for v in item["box"]]
             lines_json.append(item)
-        if read_forms and lines_json and not rules.is_skipped(spec, "\n".join(ln["text"] for ln in lines_json)):
+        text = "\n".join(ln["text"] for ln in lines_json)
+        skip = rules.skip_reason(spec, text) if lines_json else ""
+        if look_for and lines_json and not skip:
             try:
-                handwritten[index] = handwriting.read_page(upright, "\n".join(ln["text"] for ln in lines_json), spec, index)
-                _save_line_images(handwritten[index], cache, name.rsplit(".", 1)[0])
+                found = handwriting.find_form(upright, text, look_for, index)
+                if found and found[0].ignore:
+                    skip = f"Ignored form: {found[0].name}"
+                elif found:
+                    form, turned, to_page = found
+                    handwritten[index] = handwriting.read_form(turned, form, to_page, index)
+                    _save_line_images(handwritten[index], cache, name.rsplit(".", 1)[0])
             except Exception:  # the rules results still stand
                 logger.exception("Handwriting reader failed on %s page %s", sf.rel_path, index + 1)
         if upright is not image:
@@ -200,9 +209,11 @@ def process_file(sf: SourceFile, spec: TemplateSpec) -> list[int]:
             lines=lines_json,
             ocr_conf=round(mean_conf, 1),
             error=error,
+            skip_reason=skip,
         )
         page_inputs.append(
-            PageInput(index=index, lines=lines_json, ocr_conf=mean_conf, width=width, height=height, blank=blank)
+            PageInput(index=index, lines=lines_json, ocr_conf=mean_conf, width=width, height=height, blank=blank,
+                      skip_reason=skip)
         )
         image.close()
 

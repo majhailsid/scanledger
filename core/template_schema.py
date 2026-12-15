@@ -74,6 +74,7 @@ class FormSpec:
     anchors: dict[str, tuple[float, float]]  # two printed words and where they sit
     # record, field, (x0, y0, x1, y1), split: a free-writing area read line by line
     boxes: list[tuple[str, str, tuple[float, float, float, float], bool]]
+    ignore: bool = False  # pages of this form are left out entirely (listed under Ignored)
 
 
 @dataclass
@@ -281,7 +282,7 @@ def parse(yaml_text: str) -> TemplateSpec:
         try:
             anchors = {str(k): nums(v, 2) for k, v in fdef["anchors"].items()}
             boxes = []
-            for b in fdef["boxes"]:
+            for b in fdef.get("boxes") or []:
                 rt, key = ref(b["field"], f"{where}.boxes")
                 x0, y0, x1, y1 = nums(b["box"], 4)
                 if rt and x0 < x1 and y0 < y1:
@@ -289,9 +290,10 @@ def parse(yaml_text: str) -> TemplateSpec:
                 elif rt:
                     errors.append(f"{where}.boxes: {b['field']} box must be [left, top, right, bottom]")
             size = nums(fdef["size"], 2)
-            if len(anchors) != 2 or min(size) <= 0 or not boxes:
+            ignore = fdef.get("ignore") is True
+            if len(anchors) != 2 or min(size) <= 0 or not (boxes or ignore):
                 raise ValueError
-            forms.append(FormSpec(str(fdef.get("name") or f"form {i + 1}"), _str_list(fdef.get("match"), f"{where}.match", errors), size, anchors, boxes))
+            forms.append(FormSpec(str(fdef.get("name") or f"form {i + 1}"), _str_list(fdef.get("match"), f"{where}.match", errors), size, anchors, boxes, ignore))
         except (KeyError, TypeError, ValueError, AttributeError):
             errors.append(f"{where}: needs size [width, height], two anchors (word: [x, y]) and boxes ({{field: record.field, box: [left, top, right, bottom]}})")
 

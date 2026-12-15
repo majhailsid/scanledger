@@ -1,0 +1,25 @@
+{% extends "core/base.html" %}
+{% block title %}Ignored pages - scanledger{% endblock %}
+{% block content %}
+<h2>Ignored pages</h2>
+<p class="text-secondary">These pages were left out of extraction: supplier paperwork, and forms the template marks <span class="font-monospace">ignore: true</span> (such as handwritten invoices). Nothing from them reaches the call list. To read a form again, delete its <span class="font-monospace">ignore</span> line in Templates and re-run.</p>
+{% if page.paginator.count %}
+<div class="card"><table class="table table-vcenter card-table">
+  <thead><tr><th>File</th><th>Page</th><th>Why</th></tr></thead>
+  <tbody>
+  {% for p in page %}
+    <tr>
+      <td>{% ifchanged p.source_file_id %}<a href="{% url 'file_detail' p.source_file_id %}">{{ p.source_file.rel_path }}</a>{% endifchanged %}</td>
+      <td><a href="{% url 'file_detail' p.source_file_id %}?page={{ p.index|add:1 }}">{{ p.index|add:1 }}</a></td>
+      <td>{{ p.skip_reason }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table></div>
+<p class="small text-secondary mt-2">{{ page.paginator.count }} page{{ page.paginator.count|pluralize }} ignored.
+{% if page.has_previous %}<a href="?p={{ page.previous_page_number }}">Previous</a>{% endif %}
+{% if page.has_next %}<a href="?p={{ page.next_page_number }}">Next</a>{% endif %}</p>
+{% else %}
+<p>No pages ignored yet.</p>
+{% endif %}
+{% endblock %}

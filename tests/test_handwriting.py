@@ -8,6 +8,11 @@ from core.template_schema import parse
 from tests.helpers import FONT
 
 
+def _reading_spec():
+    """The sample template with the service order read instead of ignored."""
+    return parse(sample_text("field-service").replace("ignore: true", "ignore: false"))
+
+
 def _form_page() -> Image.Image:
     """The sample PHD form at twice the measured size, scanned sideways, with two boxes filled in."""
     page = Image.new("L", (3200, 2570), 255)
@@ -24,7 +29,7 @@ def _form_page() -> Image.Image:
 def test_form_boxes_are_found_and_read(monkeypatch):
     # Stand-in for TrOCR: reads the printed test text, so the test needs no 2 GB model.
     monkeypatch.setattr(handwriting, "_read", lambda img: pytesseract.image_to_string(img).strip())
-    spec = parse(sample_text("field-service"))
+    spec = _reading_spec()
 
     records = handwriting.read_page(_form_page(), "PHDPlumbing@hotmail.com", spec, 2)
 
@@ -67,7 +72,7 @@ def test_form_value_beats_page_guess_but_not_file_name(tmp_path):
 
 def test_each_read_box_is_kept_for_review(monkeypatch):
     monkeypatch.setattr(handwriting, "_read", lambda img: pytesseract.image_to_string(img).strip())
-    records = handwriting.read_page(_form_page(), "PHDPlumbing@hotmail.com", parse(sample_text("field-service")), 2)
+    records = handwriting.read_page(_form_page(), "PHDPlumbing@hotmail.com", _reading_spec(), 2)
     line = records[0].fields["name"].lines[0]
     assert line["text"] == "MAPLE GROVE STRATA" and line["image"].size[0] > 100
 
@@ -80,3 +85,27 @@ def test_free_writing_area_is_cut_into_lines():
     d.text((20, 40), "LOCHINVAR BOILER", fill=0, font=font)
     d.text((20, 200), "604 555 0188", fill=0, font=font)
     assert len(handwriting._split_lines(img, 1.0)) == 2
+
+
+@pytest.mark.django_db
+def test_ignored_form_is_skipped_without_the_reader_and_listed(client, tmp_path, monkeypatch):
+    from django.contrib.auth import get_user_model
+
+    from core import pipeline
+    from core.models import ExtractionRun, Field, Page, SourceFolder
+    from core.samples import ensure_samples
+
+    ensure_samples()
+    monkeypatch.setattr(handwriting, "available", lambda: False)  # the office install has no handwriting model
+    page = _form_page().rotate(90, expand=True)  # upright, then add the printed email the form is matched by
+    ImageDraw.Draw(page).text((350, 60), "PHDPlumbing@hotmail.com", font=ImageFont.truetype(FONT, 40), fill=0)
+    page.rotate(-90, expand=True).save(tmp_path / "Image.tif")
+    folder = SourceFolder.objects.create(path=str(tmp_path))
+    pipeline.process_run(ExtractionRun.objects.create(folder=folder, mode="rules"))
+
+    p = Page.objects.get()
+    assert p.skip_reason == "Ignored form: PHD service order" and p.doc_types == ["skipped"]
+    assert not Field.objects.filter(value__icontains="MAPLE GROVE").exists()
+    client.force_login(get_user_model().objects.create_user("caller", password="correct-Horse-battery-77"))
+    body = client.get("/ignored/").content.decode()
+    assert "Image.tif" in body and "Ignored form: PHD service order" in body

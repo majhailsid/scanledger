@@ -237,6 +237,7 @@ forms:
 
   - name: PHD service order
     match: [PHDPlumbing]
+    ignore: true  # handwritten invoices: left out for now and listed under Ignored; delete this line to read them
     size: [1600, 1285]
     anchors: {Plumbing: [175, 58], LICENSED: [1157, 1234]}
     boxes:

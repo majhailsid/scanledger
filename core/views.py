@@ -525,6 +525,12 @@ def export_view(request):
     )
 
 
+def ignored_view(request):
+    """Pages left out of extraction (supplier slips, ignored forms such as handwritten invoices)."""
+    pages = Page.objects.exclude(skip_reason="").select_related("source_file").order_by("source_file__rel_path", "index")
+    return render(request, "core/ignored.html", {"page": Paginator(pages, 200).get_page(request.GET.get("p"))})
+
+
 # --- Templates (admin) -----------------------------------------------------------------
 
 @admin_required
@@ -563,6 +569,7 @@ def template_edit(request, template_id: int):
         else:
             tpl.yaml_text = text
             tpl.name = spec.name
+            tpl.edited = True
             tpl.save()
             audit.log(request, "template_saved", tpl.name)
             messages.success(request, "Template saved. Re-run extraction to apply field changes; opportunities update on the next review.")

@@ -26,6 +26,7 @@ urlpatterns = [
     path("runs/<int:run_id>/approve/", views.run_approve, name="run_approve"),
     path("runs/<int:run_id>/cancel/", views.run_cancel, name="run_cancel"),
     path("export/", views.export_view, name="export"),
+    path("ignored/", views.ignored_view, name="ignored"),
     path("templates/", views.templates_view, name="templates"),
     path("templates/<int:template_id>/", views.template_edit, name="template_edit"),
     path("settings/", views.settings_view, name="settings"),

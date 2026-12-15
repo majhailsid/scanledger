@@ -194,6 +194,10 @@ forms:
 - `lines: auto` is for a large free-writing area: it is cut into its handwritten
   lines by where the ink is (printed ruled lines are ignored), and each line is read.
 - When several forms match a page, the first one listed whose anchors are found is used.
+- `ignore: true` on a form leaves its pages out entirely (no rules, no handwriting,
+  no cloud). They are listed on the **Ignored** page with the form's name. Ignored
+  forms are recognised with OCR alone, so this works without the handwriting reader;
+  such a form needs no `boxes`.
 - Several boxes for the same field are joined, in order (for example the
   lines of a work description). For a phone field, the first number found is used.
 - Empty boxes are skipped. Every handwritten value is marked **Needs check**,

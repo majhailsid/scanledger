@@ -11,6 +11,7 @@ class PageInput:
     width: int = 0
     height: int = 0
     blank: bool = False
+    skip_reason: str = ""  # set when the page is left out (supplier slip, ignored form)
 
     @property
     def text(self) -> str:

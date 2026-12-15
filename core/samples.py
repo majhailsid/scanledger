@@ -14,12 +14,17 @@ def sample_text(slug: str) -> str:
 
 
 def ensure_samples() -> None:
-    """Install the bundled templates once; the first becomes active."""
+    """Install the bundled templates; the first becomes active. After an update, a bundled
+    template nobody has edited is refreshed to the new version (its unreviewed files are re-read)."""
     for slug in SAMPLES:
-        if Template.objects.filter(slug=slug).exists():
-            continue
         text = sample_text(slug)
         spec = parse(text)
+        tpl = Template.objects.filter(slug=slug).first()
+        if tpl:
+            if not tpl.edited and tpl.yaml_text != text:
+                tpl.yaml_text, tpl.name = text, spec.name
+                tpl.save()
+            continue
         Template.objects.create(
             name=spec.name, slug=slug, yaml_text=text, is_active=not Template.objects.filter(is_active=True).exists()
         )

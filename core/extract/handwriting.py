@@ -126,22 +126,32 @@ def _split_lines(crop: Image.Image, unit: float) -> list[Image.Image]:
     ][:MAX_LINES]
 
 
-def read_page(image: Image.Image, ocr_text: str, spec: TemplateSpec, page_index: int) -> list[RecordDraft]:
-    """Read one page if it is one of the template's forms; [] otherwise."""
+def find_form(image: Image.Image, ocr_text: str, forms: list[FormSpec], page_index: int):
+    """Which of ``forms`` the page is, by its words and printed anchors (OCR only, no
+    handwriting model). Returns (form, turned image, form -> page mapping) or None."""
     text = ocr_text.casefold()
-    for form in spec.forms:
+    for form in forms:
         if not all(m.casefold() in text for m in form.match):
             continue
         for angle in (0, 90, 270, 180):  # forms are often scanned sideways
             turned = image.rotate(angle, expand=True) if angle else image
             to_page = _locate(turned, form)
             if to_page:
-                return _read_form(turned, form, to_page, page_index)
+                return form, turned, to_page
         logger.info("Page %s has the words of form '%s' but its anchors were not found", page_index + 1, form.name)
-    return []
+    return None
 
 
-def _read_form(image, form: FormSpec, to_page, page_index: int) -> list[RecordDraft]:
+def read_page(image: Image.Image, ocr_text: str, spec: TemplateSpec, page_index: int) -> list[RecordDraft]:
+    """Read one page if it is one of the template's forms; [] otherwise."""
+    found = find_form(image, ocr_text, spec.forms, page_index)
+    if not found or found[0].ignore:
+        return []
+    form, turned, to_page = found
+    return read_form(turned, form, to_page, page_index)
+
+
+def read_form(image, form: FormSpec, to_page, page_index: int) -> list[RecordDraft]:
     texts: dict[tuple[str, str], list[str]] = {}
     crops: dict[tuple[str, str], list[dict]] = {}
     unit = (to_page(form.size[0], 0)[0] - to_page(0, 0)[0]) / form.size[0]

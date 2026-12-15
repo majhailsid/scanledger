@@ -227,10 +227,11 @@ def _draft(c: Candidate) -> FieldDraft:
 SKIPPED = "skipped"
 
 
-def is_skipped(template: TemplateSpec, text: str) -> bool:
-    """A page with one of the template's skip words (e.g. a supplier's packing slip) is not about the customer."""
+def skip_reason(template: TemplateSpec, text: str) -> str:
+    """Why a page with one of the template's skip words (e.g. a supplier's packing slip) is left out; "" if not."""
     low = text.lower()
-    return any(label_regex(word).search(low) for word in template.skip_pages)
+    word = next((w for w in template.skip_pages if label_regex(w).search(low)), "")
+    return f'Mentions "{word}"' if word else ""
 
 
 def detect_page_types(template: TemplateSpec, page: PageInput) -> list[str]:
@@ -448,7 +449,7 @@ def extract(
     page_types: dict[int, list[str]] = {}
     usable = []
     for page in (p for p in pages if not p.blank and p.lines):
-        if is_skipped(template, page.text):
+        if page.skip_reason or skip_reason(template, page.text):
             page_types[page.index] = [SKIPPED]
         else:
             usable.append(page)

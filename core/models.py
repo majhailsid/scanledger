@@ -22,6 +22,7 @@ class Template(models.Model):
     slug = models.SlugField(max_length=100, unique=True)
     yaml_text = models.TextField()
     is_active = models.BooleanField(default=False)
+    edited = models.BooleanField(default=False)  # changed by a person; built-in templates are refreshed only when False
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
@@ -116,6 +117,7 @@ class Page(models.Model):
     ocr_conf = models.FloatField(default=0)
     doc_types = models.JSONField(default=list)
     needs_cloud = models.BooleanField(default=False)
+    skip_reason = models.CharField(max_length=200, blank=True)  # why the page was left out, e.g. an ignored form
     cloud_done = models.BooleanField(default=False)
     error = models.TextField(blank=True)
 

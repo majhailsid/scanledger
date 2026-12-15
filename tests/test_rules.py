@@ -209,3 +209,17 @@ def test_letterhead_phone_is_not_the_customers():
     pages = [page(0, "Roofing quote", "www.exampleroofing.com / 604-555-0100 / fax 604-555-0101")]
     drafts, _ = rules.extract(spec, pages)
     assert not any("phone" in d.fields for d in drafts)
+
+
+
+@pytest.mark.django_db
+def test_unedited_built_in_template_is_refreshed_edited_one_kept():
+    from core.models import Template
+    from core.samples import ensure_samples, sample_text
+
+    ensure_samples()
+    Template.objects.filter(slug="field-service").update(yaml_text="old version")
+    Template.objects.filter(slug="generic").update(yaml_text="my own", edited=True)
+    ensure_samples()
+    assert Template.objects.get(slug="field-service").yaml_text == sample_text("field-service")
+    assert Template.objects.get(slug="generic").yaml_text == "my own"
