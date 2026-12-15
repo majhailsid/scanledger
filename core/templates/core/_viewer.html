@@ -7,16 +7,34 @@
        href="?page={{ p.number }}" hx-get="{% url 'file_detail' sf.pk %}?viewer=1&page={{ p.number }}" hx-target="#viewer" title="{% if p.doc_types %}{{ p.doc_types|join:', ' }}{% endif %}">{{ p.number }}</a>
   {% endfor %}
   <span class="ms-auto"></span>
+  {% if targets %}<button type="button" class="btn btn-sm btn-outline-primary" data-draw aria-pressed="false" title="Drag a box around a value on the page, then choose the field it belongs in">Mark a value</button>{% endif %}
   <button type="button" class="btn btn-sm btn-outline-secondary" data-zoom="-1" aria-label="Zoom out">&minus;</button>
   <button type="button" class="btn btn-sm btn-outline-secondary" data-zoom="0" aria-label="Fit width">Fit</button>
   <button type="button" class="btn btn-sm btn-outline-secondary" data-zoom="1" aria-label="Zoom in">+</button>
 </div>
+{% if targets %}
+<form method="post" action="{% url 'page_mark' current_page.pk %}" class="sl-mark-form card card-body p-2 mb-2" hidden>
+  {% csrf_token %}
+  <input type="hidden" name="x"><input type="hidden" name="y"><input type="hidden" name="w"><input type="hidden" name="h">
+  <label class="form-label small mb-1" for="mark-target">Put the text in this box into:</label>
+  <div class="d-flex gap-1">
+    <select id="mark-target" name="target" class="form-select form-select-sm" required>
+      <option value="">Choose a field&hellip;</option>
+      {% for value, label in targets %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+    </select>
+    <button class="btn btn-sm btn-primary">Read and fill</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-draw-cancel>Cancel</button>
+  </div>
+</form>
+{% endif %}
 <div class="sl-page-wrap" tabindex="0">
   <div class="sl-page" data-width="{{ current_page.width }}" data-height="{{ current_page.height }}">
     <img src="{% url 'page_image' current_page.pk %}" alt="Page {{ current_page.number }} of {{ sf.filename }}" class="sl-page-img">
-    {% if highlight %}<div class="sl-highlight" data-box="{{ highlight.box|box_attr }}"></div>{% endif %}
+    {% for m in marks %}<a class="sl-mark sl-mark-{{ m.colour }}{% if m.selected %} sl-mark-selected{% endif %}" data-box="{{ m.field.box|box_attr }}" href="#field-{{ m.field.pk }}" title="{{ m.label }}: {{ m.field.value }}"><span>{{ m.label }}</span></a>{% endfor %}
+    <div class="sl-draw-box" hidden></div>
   </div>
 </div>
+<div class="small mt-1"><span class="sl-key sl-mark-bad"></span> needs a check <span class="sl-key sl-mark-warn ms-2"></span> not reviewed <span class="sl-key sl-mark-ok ms-2"></span> reviewed</div>
 <div class="small text-secondary mt-1">OCR confidence {{ current_page.ocr_conf|floatformat:0 }}%{% if current_page.doc_types %} &middot; looks like: {{ current_page.doc_types|join:", " }}{% endif %}{% if current_page.error %} &middot; <span class="text-danger">{{ current_page.error }}</span>{% endif %}</div>
 {% else %}
 <div class="alert alert-secondary">No pages.</div>

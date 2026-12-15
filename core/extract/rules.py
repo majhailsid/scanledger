@@ -157,6 +157,8 @@ def find_candidates(
             after = text[m.end():]
             at_start = not text[: m.start()].strip()
             separated = any(ch in m.group(0) for ch in ":#-=")
+            if not separated and spec.type in ("text", "name") and after.strip()[:1].islower():
+                break  # a sentence, not a label: "Customer paid by cheque no. 165"
             value, factor = typed_value(spec, after) if after.strip() else (None, 0)
             source = line
             strong = at_start and separated

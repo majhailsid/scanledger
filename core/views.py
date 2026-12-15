@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import date
 from decimal import Decimal
@@ -31,10 +32,12 @@ from .forms import (
     UpdateTokenForm,
     UploadForm,
 )
-from .models import AuditLog, ExtractionRun, Field, Page, SourceFile, SourceFolder, Template, TrainingExample
+from .models import AuditLog, ExtractionRun, Field, Page, Record, SourceFile, SourceFolder, Template, TrainingExample
 from .samples import SAMPLES, ensure_samples, sample_text
 from .security import bitlocker_status, is_admin
 from .template_schema import TemplateError, parse
+
+logger = logging.getLogger(__name__)
 
 admin_required = user_passes_test(is_admin)
 
@@ -162,6 +165,112 @@ def _groups(sf: SourceFile, spec):
     return groups
 
 
+def _marks(groups, page, threshold: float, selected: int) -> list[dict]:
+    """Every value read from this page, with where it was read: red needs a check, yellow is unreviewed, green is done."""
+    marks = []
+    for group in groups:
+        for item in group["items"]:
+            for fitem in item["fields"]:
+                f = fitem["field"]
+                if not page or f.page_id != page.id or not f.box:
+                    continue
+                if f.is_reviewed:
+                    colour = "ok"
+                elif f.status == Field.Status.DEFERRED or f.confidence < threshold:
+                    colour = "bad"
+                else:
+                    colour = "warn"
+                marks.append({"field": f, "label": fitem["label"], "colour": colour, "selected": f.pk == selected})
+    return marks
+
+
+def _mark_targets(groups, spec) -> list[tuple[str, str]]:
+    """The fields a box drawn on the page can fill: every template field of every record, found or not."""
+    targets = []
+    seen_types = set()
+    for group in groups:
+        seen_types.add(group["key"])
+        rt = spec.record_types.get(group["key"]) if spec else None
+        many = len(group["items"]) > 1
+        for n, item in enumerate(group["items"], 1):
+            keys = list(rt.fields) if rt else [fi["field"].key for fi in item["fields"]]
+            for key in keys:
+                label = rt.fields[key].label if rt else key
+                targets.append((f"r{item['record'].pk}:{key}", f"{group['label']}{f' #{n}' if many else ''}: {label}"))
+    for rkey, rt in (spec.record_types.items() if spec else []):
+        if rkey not in seen_types:  # nothing of this kind found yet: drawing creates it
+            targets.extend((f"t:{rkey}:{key}", f"{rt.label} (new): {f.label}") for key, f in rt.fields.items())
+    return targets
+
+
+@require_POST
+def page_mark(request, page_id: int):
+    """The reviewer drew a box on the page: read the text inside it and put it in the field they chose."""
+    page = get_object_or_404(Page.objects.select_related("source_file"), pk=page_id)
+    sf = page.source_file
+    spec = _spec()
+    back = f"{reverse('file_detail', args=[sf.pk])}?page={page.number}"
+    try:
+        x, y, w, h = (int(float(request.POST.get(k, ""))) for k in ("x", "y", "w", "h"))
+    except ValueError:
+        return HttpResponseBadRequest("Bad box")
+    x, y = max(0, min(x, page.width - 1)), max(0, min(y, page.height - 1))
+    w, h = min(w, page.width - x), min(h, page.height - y)
+    target = request.POST.get("target", "")
+    if w < 5 or h < 5 or not spec:
+        messages.error(request, "Draw a larger box around the value.")
+        return redirect(back)
+    record, key = None, ""
+    if target.startswith("r") and ":" in target:
+        rid, key = target[1:].split(":", 1)
+        record = sf.records.filter(pk=rid if rid.isdigit() else 0).first()
+    elif target.startswith("t:") and target.count(":") == 2:
+        _, rkey, key = target.split(":")
+        if rkey in spec.record_types:
+            record = Record(source_file=sf, record_type=rkey, page=page)
+    fspec = spec.field_spec(record.record_type, key) if record else None
+    if not fspec:
+        return HttpResponseBadRequest("Unknown field")
+
+    cache = page_cache_dir().resolve()
+    path = (cache / page.image_name).resolve()
+    if cache not in path.parents or not path.is_file():
+        raise Http404
+    from PIL import Image
+
+    from . import ocr
+
+    try:
+        ocr.configure(conf.get("tesseract_cmd") or "")
+        with Image.open(path) as im:
+            # shortcut: reads the saved preview (max 1800 px), not the full-resolution scan.
+            text = ocr.read_region(im.crop((x, y, x + w, y + h)), conf.get("ocr_language") or "eng")[:500]
+    except Exception:
+        logger.exception("Reading a marked box failed")
+        text = ""
+    if not text:
+        messages.error(request, "No text could be read in that box. Type the value into the field instead.")
+        return redirect(back)
+
+    value, factor = pipeline.normalize_value(fspec.type, text)
+    if record.pk is None:
+        record.save()
+    f = record.fields.filter(key=key).first() or Field(record=record, key=key)
+    f.value, f.page, f.box, f.evidence, f.extractor, f.lines = value or text, page, [x, y, w, h], text, "manual", []
+    if fspec.type in ("phone", "email", "date") and factor < 1.0:
+        f.status, f.confidence = Field.Status.PROPOSED, 0.3  # stays red until someone fixes it
+        messages.warning(request, f"{fspec.label}: read \u201c{text}\u201d, which does not look right. Check it.")
+    else:
+        if not f.original_value:
+            f.original_value = f.value
+        f.status, f.confidence = Field.Status.CORRECTED, 1.0
+        f.reviewed_by, f.reviewed_at = request.user, timezone.now()
+    f.save()
+    pipeline.finalize_file(sf, spec)
+    audit.log(request, "value_marked", f"file {sf.pk} page {page.number} -> {record.record_type}.{key}")
+    return redirect(f"{back}&field={f.pk}#field-{f.pk}")
+
+
 def file_detail(request, file_id: int):
     sf = get_object_or_404(SourceFile.objects.select_related("folder", "duplicate_of"), pk=file_id)
     spec = _spec()
@@ -171,19 +280,21 @@ def file_detail(request, file_id: int):
     except ValueError:
         current = 1
     current_page = next((p for p in pages if p.number == current), pages[0] if pages else None)
-    highlight = None
-    if request.GET.get("field"):
-        f = Field.objects.filter(pk=request.GET["field"], record__source_file=sf).first()
-        if f and f.page_id == (current_page.id if current_page else None) and f.box:
-            highlight = f
+    groups = _groups(sf, spec)
+    threshold = float(conf.get("confidence_threshold"))
+    try:
+        selected = int(request.GET.get("field", "0"))
+    except ValueError:
+        selected = 0
     ctx = {
         "sf": sf,
         "pages": pages,
         "current_page": current_page,
-        "highlight": highlight,
-        "groups": _groups(sf, spec),
+        "marks": _marks(groups, current_page, threshold, selected),
+        "targets": _mark_targets(groups, spec),
+        "groups": groups,
         "opportunities": sf.opportunities.select_related("page"),
-        "threshold": float(conf.get("confidence_threshold")),
+        "threshold": threshold,
         "queue_params": request.session.get("queue_params", ""),
         "source_missing": not sf.abs_path.exists(),
     }

@@ -223,3 +223,12 @@ def test_unedited_built_in_template_is_refreshed_edited_one_kept():
     ensure_samples()
     assert Template.objects.get(slug="field-service").yaml_text == sample_text("field-service")
     assert Template.objects.get(slug="generic").yaml_text == "my own"
+
+
+def test_label_word_inside_a_sentence_is_not_a_value():
+    spec = parse(FIELD_SERVICE)
+    drafts, _ = rules.extract(spec, [page(0, "Notes:", "- Customer paid by cheque no. 165", "Phone: 604-555-0177")])
+    cust = next(d for d in drafts if d.record_type == "customer")
+    assert "name" not in cust.fields
+    drafts, _ = rules.extract(spec, [page(0, "Customer Harbour View Apartments")])
+    assert next(d for d in drafts if d.record_type == "customer").fields["name"].value == "Harbour View Apartments"

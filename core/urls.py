@@ -17,6 +17,7 @@ urlpatterns = [
     path("files/<int:file_id>/next/", views.next_file, name="next_file"),
     path("files/<int:file_id>/reread/", views.file_reread, name="file_reread"),
     path("pages/<int:page_id>/image/", views.page_image, name="page_image"),
+    path("pages/<int:page_id>/mark/", views.page_mark, name="page_mark"),
     path("fields/<int:field_id>/", views.field_action, name="field_action"),
     path("fields/<int:field_id>/lines/<int:n>/", views.field_line_image, name="field_line_image"),
     path("fields/<int:field_id>/train/", views.field_train, name="field_train"),

@@ -14,15 +14,18 @@
     var page = (root || document).querySelector(".sl-page");
     if (!page) return;
     page.style.width = Math.round(zoom() * 100) + "%";
-    var hl = page.querySelector(".sl-highlight");
     var w = parseFloat(page.dataset.width), h = parseFloat(page.dataset.height);
-    if (hl && hl.dataset.box && w && h) {
-      var b = hl.dataset.box.split(",").map(Number);
+    if (!w || !h) return;
+    page.querySelectorAll(".sl-mark").forEach(function (m) {
+      var b = m.dataset.box.split(",").map(Number);
       var pad = 4;
-      hl.style.left = ((b[0] - pad) / w * 100) + "%";
-      hl.style.top = ((b[1] - pad) / h * 100) + "%";
-      hl.style.width = ((b[2] + 2 * pad) / w * 100) + "%";
-      hl.style.height = ((b[3] + 2 * pad) / h * 100) + "%";
+      m.style.left = ((b[0] - pad) / w * 100) + "%";
+      m.style.top = ((b[1] - pad) / h * 100) + "%";
+      m.style.width = ((b[2] + 2 * pad) / w * 100) + "%";
+      m.style.height = ((b[3] + 2 * pad) / h * 100) + "%";
+    });
+    var hl = page.querySelector(".sl-mark-selected");
+    if (hl) {
       var wrap = page.parentElement;
       var img = page.querySelector("img");
       var center = function () {
@@ -43,6 +46,80 @@
     applyViewer(document);
   });
 
+  // "Mark a value": drag a box on the page, then choose the field the text inside it belongs in.
+  var drawStart = null;
+
+  function pagePoint(page, e) {
+    var r = page.getBoundingClientRect();
+    return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+  }
+
+  function stopDrawing() {
+    var viewer = document.getElementById("viewer");
+    if (!viewer) return;
+    viewer.classList.remove("sl-drawing");
+    var btn = viewer.querySelector("[data-draw]");
+    if (btn) btn.setAttribute("aria-pressed", "false");
+    var box = viewer.querySelector(".sl-draw-box"), form = viewer.querySelector(".sl-mark-form");
+    if (box) box.hidden = true;
+    if (form) form.hidden = true;
+    drawStart = null;
+  }
+
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest("[data-draw]");
+    if (btn) {
+      var viewer = document.getElementById("viewer");
+      if (viewer.classList.contains("sl-drawing")) { stopDrawing(); return; }
+      viewer.classList.add("sl-drawing");
+      btn.setAttribute("aria-pressed", "true");
+      return;
+    }
+    if (e.target.closest("[data-draw-cancel]")) stopDrawing();
+  });
+
+  document.addEventListener("mousedown", function (e) {
+    var page = e.target.closest(".sl-drawing .sl-page");
+    if (!page || e.button !== 0) return;
+    e.preventDefault();
+    drawStart = pagePoint(page, e);
+    var box = page.querySelector(".sl-draw-box");
+    box.hidden = false;
+    box.style.left = drawStart.x * 100 + "%"; box.style.top = drawStart.y * 100 + "%";
+    box.style.width = "0"; box.style.height = "0";
+  });
+
+  document.addEventListener("mousemove", function (e) {
+    if (!drawStart) return;
+    var page = document.querySelector(".sl-drawing .sl-page");
+    if (!page) return;
+    var p = pagePoint(page, e), box = page.querySelector(".sl-draw-box");
+    box.style.left = Math.min(p.x, drawStart.x) * 100 + "%";
+    box.style.top = Math.min(p.y, drawStart.y) * 100 + "%";
+    box.style.width = Math.abs(p.x - drawStart.x) * 100 + "%";
+    box.style.height = Math.abs(p.y - drawStart.y) * 100 + "%";
+  });
+
+  document.addEventListener("mouseup", function (e) {
+    if (!drawStart) return;
+    var page = document.querySelector(".sl-drawing .sl-page");
+    var start = drawStart;
+    drawStart = null;
+    if (!page) return;
+    var p = pagePoint(page, e);
+    var w = parseFloat(page.dataset.width), h = parseFloat(page.dataset.height);
+    var x0 = Math.max(0, Math.min(p.x, start.x)), y0 = Math.max(0, Math.min(p.y, start.y));
+    var x1 = Math.min(1, Math.max(p.x, start.x)), y1 = Math.min(1, Math.max(p.y, start.y));
+    if ((x1 - x0) * w < 5 || (y1 - y0) * h < 5) { page.querySelector(".sl-draw-box").hidden = true; return; }
+    var form = document.querySelector("#viewer .sl-mark-form");
+    form.elements.x.value = Math.round(x0 * w); form.elements.y.value = Math.round(y0 * h);
+    form.elements.w.value = Math.round((x1 - x0) * w); form.elements.h.value = Math.round((y1 - y0) * h);
+    form.hidden = false;
+    form.elements.target.focus();
+  });
+
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") stopDrawing(); });
+
   document.addEventListener("change", function (e) {
     if (e.target.classList && e.target.classList.contains("sl-autosubmit")) {
       e.target.form.submit();
@@ -50,7 +127,7 @@
   });
 
   document.body.addEventListener("htmx:afterSwap", function (e) {
-    if (e.target && e.target.id === "viewer") applyViewer(e.target);
+    if (e.target && e.target.id === "viewer") { stopDrawing(); applyViewer(e.target); }
   });
 
   // Resizable split between scan and fields (mouse and keyboard).

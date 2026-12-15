@@ -154,3 +154,36 @@ def test_review_correction_and_validation(client, tmp_path):
     r = client.post(f"/files/{sf.pk}/flags/", {"do_not_call": "on"})
     sf.refresh_from_db()
     assert sf.do_not_call
+
+
+def test_marks_show_where_values_came_from_and_drawing_fills_a_field(client, tmp_path):
+    ensure_samples()
+    make_client_tiff(tmp_path / "Image.tif")
+    folder = SourceFolder.objects.create(path=str(tmp_path))
+    pipeline.process_run(ExtractionRun.objects.create(folder=folder, mode="rules"))
+    client.force_login(get_user_model().objects.create_user("caller", password="correct-Horse-battery-77"))
+    sf = SourceFile.objects.get()
+    page = sf.pages.get(index=0)
+    phone = Field.objects.get(record__record_type="customer", key="phone")
+
+    r = client.get(f"/files/{sf.pk}/?page=1&field={phone.pk}")
+    assert r.content.count(b'class="sl-mark ') >= 3 and b"sl-mark-selected" in r.content
+
+    def line_box(word):
+        return next(ln["box"] for ln in page.lines if word in ln["text"])
+
+    name = Field.objects.get(record__record_type="customer", key="name")
+    x, y, w, h = line_box("Jane Smith")
+    r = client.post(f"/pages/{page.pk}/mark/", {"x": x, "y": y, "w": w, "h": h, "target": f"r{name.record_id}:name"})
+    assert r.status_code == 302
+    name.refresh_from_db()
+    assert "Jane Smith" in name.value and name.status == "corrected" and name.extractor == "manual" and name.box == [x, y, w, h]
+
+    # Text that is not a phone number goes in, but stays flagged for a check.
+    x, y, w, h = line_box("Maple Grove")
+    client.post(f"/pages/{page.pk}/mark/", {"x": x, "y": y, "w": w, "h": h, "target": f"r{phone.record_id}:phone"})
+    phone.refresh_from_db()
+    assert phone.status == "proposed" and phone.confidence < 0.5
+
+    assert client.post(f"/pages/{page.pk}/mark/", {"x": x, "y": y, "w": w, "h": h, "target": "r999:name"}).status_code == 400
+    assert client.post(f"/pages/{page.pk}/mark/", {"x": "a", "y": y, "w": w, "h": h, "target": f"r{name.record_id}:name"}).status_code == 400

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytesseract
-from PIL import Image
+from PIL import Image, ImageOps
 
 from scanledger.paths import bundle_dir
 
@@ -135,3 +135,14 @@ def ocr_page_upright(
         if best[1] >= low_conf:
             break
     return best
+
+
+def read_region(image: Image.Image, lang: str = "eng") -> str:
+    """Read the text inside a box the reviewer drew on a page, as one line."""
+    work = image.convert("L")
+    if work.height < 300:  # small crops OCR badly; enlarge like a 300 dpi scan
+        factor = max(2, round(300 / max(1, work.height)))
+        work = work.resize((work.width * factor, work.height * factor), Image.Resampling.LANCZOS)
+    work = ImageOps.expand(work, border=20, fill=255)  # Tesseract misreads text touching the edge
+    text = pytesseract.image_to_string(work, lang=lang, config="--psm 6")
+    return " ".join(part.strip() for part in text.splitlines() if part.strip())
