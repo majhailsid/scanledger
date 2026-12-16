@@ -58,11 +58,14 @@ def label_regex(label: str) -> re.Pattern:
     return _LABEL_CACHE[label]
 
 
-LETTERHEAD = re.compile(r"www\.|\.(?:com|ca|net)\b|\bfax\b", re.I)
+# A line with a tax registration or web address is the sender's letterhead or footer, labelled or not.
+SENDER_LINE = re.compile(r"\b(?:gst|hst|pst)\b|\breg(?:istration)?\.?\s*(?:no|#)|www\.", re.I)
+LETTERHEAD = re.compile(r"www\.|\.(?:com|ca|net)\b|\bfax\b|\b(?:gst|hst|pst)\b|\breg(?:istration)?\.?\s*(?:no|#)", re.I)
 
 
 def typed_value(spec: FieldSpec, text: str) -> tuple[str | None, float]:
     """Pull a value of the field's type out of ``text``. Returns (value, factor)."""
+    text = nz.undouble(text)
     if spec.pattern:
         m = re.search(spec.pattern, text)
         if not m:
@@ -85,12 +88,52 @@ def typed_value(spec: FieldSpec, text: str) -> tuple[str | None, float]:
         if found:
             return found, 1.0
         cleaned = nz.clean_text(text, 200)
-        return (cleaned, 0.8) if len(cleaned) >= 5 else (None, 0)
+        # A street address has a number and a word: "IF DIFFERENT" or "HOME PHONE" is a heading.
+        if len(cleaned) >= 5 and re.search(r"\d", cleaned) and re.search(r"[A-Za-z]{2,}", cleaned):
+            return cleaned, 0.8
+        return None, 0
     cleaned = nz.clean_name(text) if t == "name" else nz.clean_text(text)
+    if t == "name" and not looks_like_name(cleaned):
+        return None, 0
     # Text after a label must look like content, not another label.
     if len(cleaned) < 2 or cleaned.endswith(":"):
         return None, 0
     return cleaned, 0.9
+
+
+# Words printed on forms that are never part of a customer's name.
+NOT_NAME_WORDS = {
+    "copy", "original", "duplicate", "customer", "client", "name", "address", "phone", "email", "e-mail",
+    "tenant", "owner", "date", "signature", "page", "invoice", "estimate", "proposal", "total", "hone",
+    "billing", "different", "contact", "city", "postal", "code", "number", "authorized", "print",
+}
+
+
+SENTENCE_WORDS = {"for", "the", "of", "to", "if", "or", "in", "on", "at", "is", "be", "by", "as", "with", "from", "this", "that", "will"}
+
+
+def looks_like_name(value: str) -> bool:
+    """A person's or company's name: mostly letters, a real word, no form words or stray symbols.
+
+    Rejects OCR noise ("A 0 E. $< 1 (D E779"), stamps ("Copy") and headings
+    ("AND ADDRESS", "QO Tenant") that sit where a name should be.
+    """
+    words = re.findall(r"[A-Za-z][A-Za-z'.&-]*", value)
+    if not words or not any(len(w) >= 3 for w in words):
+        return False
+    letters = sum(ch.isalpha() for ch in value)
+    if letters < 0.75 * len(re.sub(r"\s", "", value)):
+        return False
+    if re.search(r"[$<>|\[\]{}=_~*;:#]", value) or not value[:1].isalnum():
+        return False
+    if len(words) > 6 or words[-1].lower() in SENTENCE_WORDS:
+        return False  # a sentence or a cut-off phrase, not a name
+    low = {w.lower().strip(".'-") for w in words}
+    if len([w for w in words if w.lower() in SENTENCE_WORDS]) * 2 >= len(words) and len(words) >= 3:
+        return False  # a phrase from a sentence: "FOR THE VARIES OF"
+    if low & NOT_NAME_WORDS and len(low - NOT_NAME_WORDS - {"and", "of", "the", "to", "for", "if", "or"}) <= 1:
+        return False
+    return True
 
 
 def _line_conf(line: dict) -> float:
@@ -150,6 +193,8 @@ def find_candidates(
     labels = sorted(spec.labels, key=len, reverse=True)
     for li, line in enumerate(page.lines):
         text = line["text"]
+        if spec.type in ("phone", "email", "address") and SENDER_LINE.search(text):
+            continue  # "Ph: (604)555-0142 GST/HST: R1234..." is a supplier's footer
         for label in labels:
             m = label_regex(label).search(text)
             if not m:
@@ -160,6 +205,8 @@ def find_candidates(
             if not separated and spec.type in ("text", "name") and after.strip()[:1].islower():
                 break  # a sentence, not a label: "Customer paid by cheque no. 165"
             value, factor = typed_value(spec, after) if after.strip() else (None, 0)
+            if value and headings and spec.type in ("text", "name", "address") and looks_like_heading(value, headings):
+                value = None  # "INVOICE TO SHIP TO": the next column's label, the value is below
             source = line
             strong = at_start and separated
             nxt = _value_line(page.lines, li) if value is None else None
@@ -229,11 +276,37 @@ def _draft(c: Candidate) -> FieldDraft:
 SKIPPED = "skipped"
 
 
-def skip_reason(template: TemplateSpec, text: str) -> str:
-    """Why a page with one of the template's skip words (e.g. a supplier's packing slip) is left out; "" if not."""
+# A label that starts a line and says who a bill is for: "Bill to:", "SHIP TO", "C/O ...".
+ADDRESSEE = re.compile(
+    r"^\W{0,3}(?:bill(?:ed)?\s*to|sold\s*to|ship\s*to|invoice\s*to|customer(?:\s*name)?\s*:|c\s*/\s*o|attn|attention)(?![a-z])",
+    re.I,
+)
+
+
+def skip_reason(template: TemplateSpec, text: str, own: nz.OwnDetails | None = None) -> str:
+    """Why a page is left out; "" if it is kept.
+
+    Pages with one of the template's skip words (e.g. a supplier's packing
+    slip) are left out, and so are bills addressed to the business itself
+    ("Ship to: <your business>"): those are a supplier's paperwork, and their
+    phone numbers and addresses are the supplier's, not a customer's.
+    """
     low = text.lower()
     word = next((w for w in template.skip_pages if label_regex(w).search(low)), "")
-    return f'Mentions "{word}"' if word else ""
+    if word:
+        return f'Mentions "{word}"'
+    if own:
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        for i, line in enumerate(lines):
+            m = ADDRESSEE.search(line)
+            if not m:
+                continue
+            after = line[m.end():].strip(" :#-")
+            # The name on the same line, or on the line right below a lone label.
+            nearby = [after] if after and not ADDRESSEE.search(after) else lines[i + 1 : i + 2]
+            if any(own.matches(part) for part in nearby if len(part) >= 4):
+                return "Addressed to your own business (a supplier's paperwork)"
+    return ""
 
 
 def detect_page_types(template: TemplateSpec, page: PageInput) -> list[str]:
@@ -559,7 +632,7 @@ def extract(
     page_types: dict[int, list[str]] = {}
     usable = []
     for page in (p for p in pages if not p.blank and p.lines):
-        if page.skip_reason or skip_reason(template, page.text):
+        if page.skip_reason or skip_reason(template, page.text, own):
             page_types[page.index] = [SKIPPED]
         else:
             usable.append(page)
@@ -619,8 +692,11 @@ def pages_needing_cloud(
                 k not in rec.fields or rec.fields[k].confidence < threshold for k in required
             )
             if weak:
-                # The customer's details are normally on the cover (first non-blank page).
-                first = next((p.index for p in pages if not p.blank), None)
+                # The customer's details are normally on the cover: the first page that
+                # is not blank and not left out (a supplier's slip is never sent).
+                first = next(
+                    (p.index for p in pages if not p.blank and SKIPPED not in page_types.get(p.index, [])), None
+                )
                 if first is not None:
                     need.add(first)
         elif rt.mode == "fields":

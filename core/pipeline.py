@@ -164,6 +164,7 @@ def process_file(sf: SourceFile, spec: TemplateSpec) -> list[int]:
     # Ignored forms are recognised with OCR alone, so they are skipped even without the handwriting reader.
     look_for = spec.forms if read_forms else [f for f in spec.forms if f.ignore]
     handwritten: dict[int, list[RecordDraft]] = {}
+    own = nz.OwnDetails(conf.get("own_details"))
 
     with transaction.atomic():
         sf.pages.all().delete()
@@ -201,7 +202,7 @@ def process_file(sf: SourceFile, spec: TemplateSpec) -> list[int]:
                 item["words"] = [[wd[0]] + [round(v * scale) for v in wd[1:]] for wd in item["words"]]
             lines_json.append(item)
         text = "\n".join(ln["text"] for ln in lines_json)
-        skip = rules.skip_reason(spec, text) if lines_json else ""
+        skip = rules.skip_reason(spec, text, own) if lines_json else ""
         if look_for and lines_json and not skip:
             try:
                 found = handwriting.find_form(upright, text, look_for, index)

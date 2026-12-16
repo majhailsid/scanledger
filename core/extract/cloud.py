@@ -112,7 +112,11 @@ def build_instructions(template: TemplateSpec, page_number: int, own_details: st
         "Never guess or invent a value: use an empty string when a value is missing or unreadable. "
         "Ignore text that is crossed out.",
         "The customer is the person or company the work was done for: not the business itself, "
-        "not a supplier, not a technician.",
+        "not a supplier, not a technician. On a cover, estimate or work order, a phone number or email "
+        "written anywhere (often by hand at the top or in a margin, without a label) is the customer's, "
+        "unless it is one of the business's own details.",
+        "A supplier's invoice, packing slip, rental contract or bill of lading addressed to the business "
+        "has no customer: return no customer record for it.",
     ]
     own = [ln.strip() for ln in (own_details or "").splitlines() if ln.strip()]
     if own:
