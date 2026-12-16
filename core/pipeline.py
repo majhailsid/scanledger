@@ -31,7 +31,7 @@ from .models import (
     SourceFolder,
     Template,
 )
-from .template_schema import TemplateSpec, parse
+from .template_schema import FieldSpec, TemplateSpec, parse
 
 logger = logging.getLogger(__name__)
 
@@ -65,9 +65,23 @@ def in_subpath(rel_path: str, subpath: str) -> bool:
 
 # --- Saving drafts -----------------------------------------------------------
 
-def normalize_value(spec_type: str, value: str) -> tuple[str, float]:
-    """Normalise cloud or manual values. Returns (value, confidence factor)."""
+def normalize_value(spec_type: str, value: str, spec: FieldSpec | None = None) -> tuple[str, float]:
+    """Normalise cloud or manual values. Returns (value, confidence factor).
+
+    With the field's ``spec`` (cloud and handwriting values), its pattern and
+    choices apply too, so "W/O 5521" is stored as "5521" like the rules store it.
+    """
     value = value.strip()
+    if spec is not None and value:
+        if spec.pattern:
+            m = re.search(spec.pattern, value)
+            if m:
+                return nz.clean_text(m.group(1) if m.groups() else m.group(0)), 1.0
+        if spec_type == "choice" and spec.choices:
+            choice = nz.match_choice(value, spec.choices)
+            return (choice, 1.0) if choice else (value, 0.7)
+    if spec_type == "name":
+        return nz.clean_name(value), 1.0
     if spec_type == "phone":
         # handwriting reads "604-555-0 199": close up spaces inside the last group
         found = nz.find_phone(value) or nz.find_phone(
@@ -183,6 +197,8 @@ def process_file(sf: SourceFile, spec: TemplateSpec) -> list[int]:
         for ln in lines:
             item = ln.as_json()
             item["box"] = [round(v * scale) for v in item["box"]]
+            if "words" in item:
+                item["words"] = [[wd[0]] + [round(v * scale) for v in wd[1:]] for wd in item["words"]]
             lines_json.append(item)
         text = "\n".join(ln["text"] for ln in lines_json)
         skip = rules.skip_reason(spec, text) if lines_json else ""
@@ -447,6 +463,34 @@ def process_run(run: ExtractionRun) -> None:
     run.save()
 
 
+CLOUD_AGREES = 0.97  # rules and cloud read the same value
+CLOUD_DISAGREES_MARGIN = 0.01  # a disagreement is kept just under the review threshold
+
+
+def _same(ftype: str, a: str, b: str) -> bool:
+    if ftype == "phone":
+        return re.sub(r"\D", "", a)[-10:] == re.sub(r"\D", "", b)[-10:]
+    return re.sub(r"[^a-z0-9]", "", a.lower()) == re.sub(r"[^a-z0-9]", "", b.lower())
+
+
+def _reconcile(fd: FieldDraft, ftype: str, other_value: str, other_conf: float, other_extractor: str,
+               threshold: float) -> None:
+    """Compare a cloud value with what the rules read for the same field.
+
+    Agreement raises confidence. On disagreement the cloud value is kept (it
+    reads blurred and handwritten text far better than OCR) but flagged as
+    "Needs check", with both readings in the evidence.
+    """
+    if not other_value:
+        return
+    if _same(ftype, fd.value, other_value):
+        fd.confidence = max(fd.confidence, other_conf, CLOUD_AGREES)
+        fd.evidence = f"Cloud and {other_extractor} read the same value"
+    else:
+        fd.confidence = min(fd.confidence, threshold - CLOUD_DISAGREES_MARGIN)
+        fd.evidence = f"Cloud read \"{fd.value}\"; {other_extractor} read \"{other_value}\". Check the page."[:300]
+
+
 def merge_drafts(sf: SourceFile, page: Page, drafts: list[RecordDraft], spec: TemplateSpec) -> None:
     """Merge one page's cloud or handwriting values over the rules' unreviewed ones."""
     threshold = float(conf.get("confidence_threshold"))
@@ -454,13 +498,14 @@ def merge_drafts(sf: SourceFile, page: Page, drafts: list[RecordDraft], spec: Te
     own = nz.OwnDetails(conf.get("own_details"))
     for draft in drafts:  # never accept the business's own details as a customer's
         draft.fields = {k: fd for k, fd in draft.fields.items() if not own.matches(fd.value)}
+    replaced: dict[str, list[dict]] = {}  # this page's rule records taken out, by record type
     with transaction.atomic():
         for draft in drafts:
             rt = spec.record_types[draft.record_type]
             for key, fd in draft.fields.items():
                 fspec = rt.fields.get(key)
                 ftype = fspec.type if fspec else "text"
-                value, factor = normalize_value(ftype, fd.value)
+                value, factor = normalize_value(ftype, fd.value, fspec)
                 fd.value, fd.confidence = value, round(fd.confidence * factor, 3)
                 if fd.extractor == "handwriting" and ftype in ("phone", "email", "date") and factor < 0.8:
                     fd.value = ""  # an unreadable handwritten number is noise, not a lead
@@ -470,16 +515,28 @@ def merge_drafts(sf: SourceFile, page: Page, drafts: list[RecordDraft], spec: Te
                 if record is None:
                     record = Record.objects.create(source_file=sf, record_type=rt.key, page=page)
                 for key, fd in draft.fields.items():
+                    fspec = rt.fields.get(key)
+                    ftype = fspec.type if fspec else "text"
                     existing = record.fields.filter(key=key).order_by("id").first()
                     if existing is None:
                         _save_field(record, key, fd, pages)
-                    elif not existing.is_reviewed and (
-                        existing.confidence < threshold
-                        or not existing.value
-                        # A box on a known form beats a label guess from the page text,
-                        # but not the file name, which staff typed.
-                        or (fd.extractor == "handwriting" and existing.extractor == "rules")
-                    ):
+                        continue
+                    if existing.is_reviewed or existing.extractor == fd.extractor:
+                        continue
+                    if fd.extractor == "cloud":
+                        if existing.extractor == "filename" and existing.value:
+                            continue  # staff typed the file name
+                        _reconcile(fd, ftype, existing.value, existing.confidence, existing.extractor, threshold)
+                        replace = True
+                    else:
+                        replace = (
+                            existing.confidence < threshold
+                            or not existing.value
+                            # A box on a known form beats a label guess from the page text,
+                            # but not the file name, which staff typed.
+                            or (fd.extractor == "handwriting" and existing.extractor == "rules")
+                        )
+                    if replace:
                         existing.value = existing.original_value = fd.value
                         existing.confidence = fd.confidence
                         existing.extractor = fd.extractor
@@ -489,13 +546,46 @@ def merge_drafts(sf: SourceFile, page: Page, drafts: list[RecordDraft], spec: Te
                         existing.lines = fd.lines
                         existing.save()
             else:
-                # Replace this page's unreviewed rule records of the same type.
-                for rec in sf.records.filter(record_type=rt.key, page=page):
-                    if not rec.fields.filter(
-                        status__in=[Field.Status.APPROVED, Field.Status.CORRECTED, Field.Status.UNREADABLE]
-                    ).exists():
+                # This page's unreviewed rule records of the same type are replaced by the
+                # new ones (once per type, so several new records on a page all stay). Values
+                # the rules read and the new reading missed are carried over.
+                if rt.key not in replaced:
+                    replaced[rt.key] = []
+                    for rec in sf.records.filter(record_type=rt.key, page=page).prefetch_related("fields"):
+                        fields = list(rec.fields.all())
+                        if any(f.is_reviewed for f in fields):
+                            continue
+                        replaced[rt.key].append({f.key: f for f in fields})
                         rec.delete()
+                old = replaced[rt.key]
+                match = _match_old(rt, draft, old)
+                if match is not None:
+                    old.remove(match)
+                    for key, f in match.items():
+                        fspec = rt.fields.get(key)
+                        ftype = fspec.type if fspec else "text"
+                        if key in draft.fields and draft.fields[key].extractor == "cloud":
+                            _reconcile(draft.fields[key], ftype, f.value, f.confidence, f.extractor, threshold)
+                        elif key not in draft.fields and f.value:
+                            draft.fields[key] = FieldDraft(
+                                value=f.value, confidence=f.confidence, page_index=page.index, box=f.box,
+                                evidence=f.evidence, extractor=f.extractor, lines=f.lines,
+                            )
                 save_drafts(sf, [draft], pages)
+
+
+def _match_old(rt, draft: RecordDraft, old: list[dict]) -> dict | None:
+    """The replaced rule record that describes the same thing as ``draft``."""
+    if not old:
+        return None
+    if rt.anchor and rt.anchor in draft.fields:
+        want = re.sub(r"[^a-z0-9]", "", draft.fields[rt.anchor].value.lower())
+        for o in old:
+            f = o.get(rt.anchor)
+            if f and re.sub(r"[^a-z0-9]", "", f.value.lower()) == want:
+                return o
+        return None
+    return old[0]
 
 
 def run_cloud(run: ExtractionRun) -> None:
@@ -531,7 +621,8 @@ def run_cloud(run: ExtractionRun) -> None:
         image_path = page_cache_dir() / page.image_name
         with Image.open(image_path) as img:
             img.load()
-            result = cloud.extract_page(spec, img, page.index, api_key, model, p_in, p_out)
+            result = cloud.extract_page(spec, img, page.index, api_key, model, p_in, p_out,
+                                        conf.get("own_details") or "")
         merge_drafts(page.source_file, page, result.records, spec)
         page.cloud_done = True
         page.save(update_fields=["cloud_done"])
@@ -541,6 +632,11 @@ def run_cloud(run: ExtractionRun) -> None:
         touched.add(page.source_file_id)
     for sf in SourceFile.objects.filter(pk__in=touched):
         finalize_file(sf, spec)
+    done = (
+        f"Cloud read {run.cloud_pages_done} page(s) "
+        f"for ${Decimal(run.actual_cost):.4f} with {model}."
+    )
+    run.message = f"{done} {run.message}" if run.message.startswith("Stopped at") else done
     if run.status != ExtractionRun.Status.CANCELLED:
         run.status = ExtractionRun.Status.DONE
     run.finished_at = timezone.now()

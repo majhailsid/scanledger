@@ -86,7 +86,7 @@ def typed_value(spec: FieldSpec, text: str) -> tuple[str | None, float]:
             return found, 1.0
         cleaned = nz.clean_text(text, 200)
         return (cleaned, 0.8) if len(cleaned) >= 5 else (None, 0)
-    cleaned = nz.clean_text(text)
+    cleaned = nz.clean_name(text) if t == "name" else nz.clean_text(text)
     # Text after a label must look like content, not another label.
     if len(cleaned) < 2 or cleaned.endswith(":"):
         return None, 0
@@ -292,6 +292,106 @@ def extract_file_record(
     return record if record.fields else None
 
 
+UNKNOWN_PAGE_CONF = 90.0  # a page of no known type read below this is worth a cloud look
+TABLE_MIN_COLUMNS = 2  # a header row must name at least this many of the record's fields
+
+
+def _header_columns(rt: RecordTypeSpec, words: list[list]) -> list[tuple[str | None, int]] | None:
+    """Columns [(field key or None, left x)] if ``words`` is a table header row for ``rt``."""
+    compact = [_compact(w[0]) for w in words]
+    columns: list[tuple[str | None, int]] = []
+    named: set[str] = set()
+    j = 0
+    while j < len(words):
+        hit = None
+        for fkey, spec in rt.fields.items():
+            for label in sorted(spec.labels + [spec.label], key=lambda lb: -len(lb.split())):
+                parts = [_compact(p) for p in label.split() if _compact(p)]
+                if parts and compact[j : j + len(parts)] == parts and fkey not in named:
+                    hit = (fkey, len(parts))
+                    break
+            if hit:
+                break
+        if hit:
+            columns.append((hit[0], words[j][1]))
+            named.add(hit[0])
+            j += hit[1]
+        else:
+            columns.append((None, words[j][1]))  # a column this template does not read, e.g. "Type"
+            j += 1
+    if len(named) < TABLE_MIN_COLUMNS or (rt.anchor and rt.anchor not in named):
+        return None
+    return columns
+
+
+def extract_table_records(
+    rt: RecordTypeSpec, page: PageInput, own: nz.OwnDetails | None = None
+) -> list[RecordDraft]:
+    """Records from a table: a header row naming the fields, one record per row below it.
+
+    Each word is put in the column whose heading starts nearest to its left.
+    Reading stops at the first gap much taller than a row.
+    """
+    for li, line in enumerate(page.lines):
+        words = line.get("words")
+        if not words or len(words) < TABLE_MIN_COLUMNS:
+            continue
+        columns = _header_columns(rt, words)
+        if not columns:
+            continue
+        row_h = max(8, line["box"][3])
+        left = min(x for _, x in columns) - row_h
+        # Words below the header, grouped into rows by their vertical centre.
+        rows: list[list[tuple[list, dict]]] = []
+        last_y = line["box"][1] + line["box"][3]
+        for other in page.lines[li + 1 :]:
+            ow = [w for w in (other.get("words") or []) if w[1] + w[3] > left and _compact(w[0])]
+            if not ow:
+                continue
+            centre = other["box"][1] + other["box"][3] / 2
+            if centre - last_y > 3.5 * row_h:
+                break
+            if rows and abs(centre - rows[-1][0][1]["_c"]) < 0.6 * row_h:
+                rows[-1].extend((w, other) for w in ow)
+            else:
+                other = dict(other, _c=centre)
+                rows.append([(w, other) for w in ow])
+            last_y = other["box"][1] + other["box"][3]
+        records = []
+        for row in rows:
+            cells: dict[str, list[str]] = {}
+            confs: dict[str, float] = {}
+            boxes: dict[str, list[int]] = {}
+            for w, src in row:
+                col = max((c for c in columns if c[1] <= w[1] + row_h), key=lambda c: c[1], default=None)
+                if col is None or col[0] is None:
+                    continue
+                cells.setdefault(col[0], []).append(w[0])
+                confs[col[0]] = _line_conf(src)
+                x, y, ww, hh = w[1:5]
+                b = boxes.get(col[0])
+                boxes[col[0]] = [x, y, ww, hh] if b is None else [
+                    min(b[0], x), min(b[1], y), max(b[0] + b[2], x + ww) - min(b[0], x), max(b[1] + b[3], y + hh) - min(b[1], y)]
+            rec = RecordDraft(record_type=rt.key, page_index=page.index)
+            for fkey, parts in cells.items():
+                text = " ".join(parts)
+                value, factor = typed_value(rt.fields[fkey], text)
+                if value and not (own and own.matches(value)):
+                    rec.fields[fkey] = FieldDraft(
+                        value=value, confidence=round(confs[fkey] * factor, 3), page_index=page.index,
+                        box=boxes[fkey], evidence=f"Table row: {' '.join(w[0] for w, _ in row)}"[:300],
+                    )
+            if rt.anchor and rt.anchor not in rec.fields:
+                if records:
+                    break  # the table ended
+                continue
+            if len(rec.fields) >= 1:
+                records.append(rec)
+        if records:
+            return records
+    return []
+
+
 def extract_page_records(
     rt: RecordTypeSpec,
     page: PageInput,
@@ -304,6 +404,14 @@ def extract_page_records(
         lab = [c for c in v if c.labelled]
         strong = [c for c in lab if c.strong]
         labelled[k] = strong or lab  # ignore headings/sentences when real "Label:" lines exist
+    table = extract_table_records(rt, page, own)
+    if table:
+        # Values written once above the table (e.g. one test date) belong to every row.
+        for rec in table:
+            for fkey, lab in labelled.items():
+                if fkey not in rec.fields and len(lab) == 1:
+                    rec.fields[fkey] = _draft(lab[0])
+        return table
     count = 1
     if rt.anchor:
         count = max(1, len(labelled.get(rt.anchor, [])))
@@ -486,10 +594,21 @@ def pages_needing_cloud(
     need: set[int] = set()
     by_index = {p.index: p for p in pages}
 
+    used = {r.page_index for r in records} | {
+        fd.page_index for r in records for fd in r.fields.values() if fd.page_index is not None
+    }
     for page in pages:
         if page.blank or SKIPPED in page_types.get(page.index, []):
             continue
         if not page.lines or page.ocr_conf < low_ocr_conf:
+            need.add(page.index)
+        elif (
+            not page_types.get(page.index)
+            and page.index not in used
+            and (page.ocr_conf < UNKNOWN_PAGE_CONF or any(_line_conf(ln) < threshold for ln in page.lines))
+        ):
+            # Text the rules found nothing in and could not read cleanly: often a
+            # handwritten note or a garbled heading ("Servjce cal|") hiding a service visit.
             need.add(page.index)
 
     for key, rt in template.record_types.items():

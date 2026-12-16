@@ -187,3 +187,53 @@ def test_marks_show_where_values_came_from_and_drawing_fills_a_field(client, tmp
 
     assert client.post(f"/pages/{page.pk}/mark/", {"x": x, "y": y, "w": w, "h": h, "target": "r999:name"}).status_code == 400
     assert client.post(f"/pages/{page.pk}/mark/", {"x": "a", "y": y, "w": w, "h": h, "target": f"r{name.record_id}:name"}).status_code == 400
+
+
+def _cloud_rec(rtype, page_index, **values):
+    from core.extract.base import FieldDraft, RecordDraft
+
+    return RecordDraft(rtype, page_index, {
+        k: FieldDraft(value=v, confidence=cloud.CLOUD_CONFIDENCE, page_index=page_index, extractor="cloud")
+        for k, v in values.items()})
+
+
+def test_cloud_merge_keeps_every_record_and_flags_disagreements(tmp_path):
+    from core.extract.base import FieldDraft, RecordDraft
+
+    ensure_samples()
+    _tpl, spec = pipeline.active_template()
+    folder = SourceFolder.objects.create(path=str(tmp_path))
+    sf = SourceFile.objects.create(folder=folder, rel_path="a.tif", sha256="x" * 64, size=1, mtime=0)
+    pg = Page.objects.create(source_file=sf, index=0, image_name="a.jpg")
+    pipeline.save_drafts(sf, [
+        RecordDraft("customer", 0, {"phone": FieldDraft("(772) 555-0101", 0.96, 0), "name": FieldDraft("Ravi Sandhu", 0.9, 0)}),
+        RecordDraft("backflow_test", 0, {"serial": FieldDraft("RP4410", 0.9, 0), "size": FieldDraft("3/4", 0.9, 0)}),
+    ], {0: pg})
+    pipeline.merge_drafts(sf, pg, [
+        _cloud_rec("customer", 0, phone="778 555 0101", name="Ravi Sandhu"),
+        _cloud_rec("backflow_test", 0, serial="RP4410", result="PASS"),
+        _cloud_rec("backflow_test", 0, serial="DC9087", result="FAIL"),
+        _cloud_rec("service_event", 0, invoice_number="W/O 5521"),
+    ], spec)
+
+    phone = Field.objects.get(record__record_type="customer", key="phone")
+    assert phone.value == "(778) 555-0101" and phone.confidence < 0.75 and "(772) 555-0101" in phone.evidence
+    name = Field.objects.get(record__record_type="customer", key="name")
+    assert name.confidence > 0.95  # rules and cloud agree
+    tests = sorted(
+        ({f.key: f.value for f in r.fields.all()} for r in sf.records.filter(record_type="backflow_test")),
+        key=lambda t: t["serial"])
+    assert tests == [{"serial": "DC9087", "result": "fail"},
+                     {"serial": "RP4410", "result": "pass", "size": "3/4"}]  # both kept; the rules' size carried over
+    assert Field.objects.get(key="invoice_number").value == "5521"
+
+
+def test_prompt_says_how_to_write_values_and_names_the_business():
+    from core.template_schema import parse
+
+    spec = parse(open("core/sample_templates/field_service.yaml").read())
+    text = cloud.build_instructions(spec, 2, "PHD Plumbing\n604-555-9999")
+    assert "page 2" in text and "PHD Plumbing; 604-555-9999" in text
+    assert "exactly one of: pass, fail" in text
+    assert 'without words such as "Invoice #"' in text
+    assert "not a supplier" in text and "crossed out" in text

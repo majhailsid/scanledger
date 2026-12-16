@@ -232,3 +232,68 @@ def test_label_word_inside_a_sentence_is_not_a_value():
     assert "name" not in cust.fields
     drafts, _ = rules.extract(spec, [page(0, "Customer Harbour View Apartments")])
     assert next(d for d in drafts if d.record_type == "customer").fields["name"].value == "Harbour View Apartments"
+
+
+def _table_line(y, *cells, conf=95):
+    words, x = [], 100
+    for cell in cells:
+        for w in cell.split():
+            words.append([w, x, y, 20 * len(w), 22])
+            x += 20 * len(w) + 15
+        x = (x // 500 + 1) * 500  # next column
+    text = " ".join(w[0] for w in words)
+    return {"text": text, "box": [100, y, x - 100, 22], "conf": conf, "words": words}
+
+
+def test_table_rows_become_records_with_shared_date():
+    spec = parse(FIELD_SERVICE)
+    pg = PageInput(index=0, ocr_conf=95, lines=[
+        {"text": "BACKFLOW ASSEMBLY TEST REPORT", "box": [100, 20, 600, 22], "conf": 96},
+        {"text": "Test date: 2022-05-17", "box": [100, 60, 300, 22], "conf": 96},
+        _table_line(120, "Serial", "Location", "Type", "Result"),
+        _table_line(160, "RP4410", "Main entry", "RPBA", "PASS"),
+        _table_line(200, "DC9087", "Irrigation", "DCVA", "FAIL"),
+    ])
+    drafts, _ = rules.extract(spec, [pg])
+    tests = [{k: f.value for k, f in d.fields.items()} for d in drafts if d.record_type == "backflow_test"]
+    assert tests == [
+        {"serial": "RP4410", "location": "Main entry", "result": "pass", "test_date": "2022-05-17"},
+        {"serial": "DC9087", "location": "Irrigation", "result": "fail", "test_date": "2022-05-17"},
+    ]
+
+
+def test_name_notes_are_dropped():
+    assert nz.clean_name("Priya Sandhu (wife)") == "Priya Sandhu"
+    assert nz.clean_name("(wife)") == "(wife)"  # nothing else left: keep as written for review
+    spec = parse(FIELD_SERVICE)
+    drafts, _ = rules.extract(spec, [page(0, "Customer: Ravi Sandhu", "Contact: Priya Sandhu (wife)")])
+    cust = next(d for d in drafts if d.record_type == "customer")
+    assert cust.fields["contact_person"].value == "Priya Sandhu"
+
+
+def test_unread_page_with_garbled_text_goes_to_the_cloud():
+    spec = parse(FIELD_SERVICE)
+    pages = [page(0, "Customer: Ravi Sandhu", "Phone: 778 555 0101", "Site address: 88 Cedar Ave"),
+             page(1, "ServjCe cal| Jan 9 2023", "Furnace Ser vi ce, repl aced fi! t er", conf=70),
+             page(2, "Thank you for your business", conf=97)]
+    drafts, types = rules.extract(spec, pages)
+    need = rules.pages_needing_cloud(spec, pages, drafts, types, 0.75, 60)
+    assert 1 in need and 2 not in need  # a clean page of no interest is not sent
+
+
+def test_ruling_lines_are_erased_for_ocr():
+    from PIL import Image, ImageDraw
+
+    from core import ocr
+
+    img = Image.new("L", (1200, 900), 255)
+    d = ImageDraw.Draw(img)
+    for y in (100, 200, 300):
+        d.line((50, y, 1150, y), fill=0, width=3)
+    d.line((50, 100, 50, 300), fill=0, width=3)
+    d.text((80, 140), "RP4410", fill=0)
+    cleaned = ocr.erase_rulings(img)
+    assert cleaned is not None
+    assert cleaned.getpixel((600, 200)) == 255 and cleaned.getpixel((50, 250)) == 255  # lines gone
+    assert cleaned.crop((80, 140, 140, 160)).getextrema()[0] < 128  # text kept
+    assert ocr.erase_rulings(Image.new("L", (1200, 900), 255)) is None

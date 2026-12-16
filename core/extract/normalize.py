@@ -40,6 +40,16 @@ def clean_text(value: str, limit: int = 300) -> str:
     return value[:limit]
 
 
+NAME_NOTE = re.compile(r"\s*[(\[][^()\[\]]*[)\]]\s*$")
+
+
+def clean_name(value: str) -> str:
+    """A person's or company's name without a note after it: "Priya Sandhu (wife)" -> "Priya Sandhu"."""
+    value = clean_text(value)
+    stripped = NAME_NOTE.sub("", value).strip(" ,-")
+    return stripped if len(stripped) >= 2 else value
+
+
 def find_phone(text: str) -> str | None:
     m = PHONE_NA.search(text)
     if m:
