@@ -14,6 +14,8 @@ from pathlib import Path
 
 from PIL import Image, ImageOps, ImageSequence
 
+from scanledger import paths
+
 SUPPORTED_EXTENSIONS = {".tif", ".tiff", ".jpg", ".jpeg", ".png", ".pdf"}
 
 # Scans can be large; allow up to ~200 megapixels per page while keeping
@@ -29,8 +31,9 @@ def is_supported(path: Path) -> bool:
 
 def discover(root: Path) -> Iterator[Path]:
     """Yield supported files under ``root``, sorted, without following links."""
+    own = paths.data_dir().resolve()  # the app's saved page images are never scans to read
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and (Path(dirpath) / d).resolve() != own)
         for name in sorted(filenames):
             path = Path(dirpath) / name
             if path.is_symlink():
