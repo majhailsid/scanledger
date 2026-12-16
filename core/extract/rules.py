@@ -88,8 +88,7 @@ def typed_value(spec: FieldSpec, text: str) -> tuple[str | None, float]:
         if found:
             return found, 1.0
         cleaned = nz.clean_text(text, 200)
-        # A street address has a number and a word: "IF DIFFERENT" or "HOME PHONE" is a heading.
-        if len(cleaned) >= 5 and re.search(r"\d", cleaned) and re.search(r"[A-Za-z]{2,}", cleaned):
+        if looks_like_address(cleaned):
             return cleaned, 0.8
         return None, 0
     cleaned = nz.clean_name(text) if t == "name" else nz.clean_text(text)
@@ -106,10 +105,19 @@ NOT_NAME_WORDS = {
     "copy", "original", "duplicate", "customer", "client", "name", "address", "phone", "email", "e-mail",
     "tenant", "owner", "date", "signature", "page", "invoice", "estimate", "proposal", "total", "hone",
     "billing", "different", "contact", "city", "postal", "code", "number", "authorized", "print",
+    # Form headings and payment boxes: "ESTIMATE SHEET / PURCHASE ORDER", "CASH CHEQUE BILLED".
+    "sheet", "purchase", "order", "quote", "quotation", "receipt", "statement", "slip", "report", "form",
+    "cash", "cheque", "check", "billed", "paid", "visa", "debit", "gst", "hst", "pst", "tax", "subtotal",
+    "balance", "due", "amount", "qty", "description", "ord'd", "ordered", "shipped", "backordered",
 }
 
+# Materials from an invoice's item lines: "SCHEDULE 40 BLACK IRON PIPES".
+PRODUCT_WORDS = {"pipe", "pipes", "fitting", "fittings", "valve", "valves", "pvc", "elbow", "elbows",
+                 "coupling", "couplings", "flange", "gasket", "nipple", "tee", "baseboard", "radiator", "furnace"}
 
-SENTENCE_WORDS = {"for", "the", "of", "to", "if", "or", "in", "on", "at", "is", "be", "by", "as", "with", "from", "this", "that", "will"}
+
+SENTENCE_WORDS = {"for", "the", "of", "to", "if", "or", "in", "on", "at", "is", "be", "by", "as", "with", "from", "this", "that", "will",
+                  "between", "given", "please", "we", "you", "your", "our", "are", "was", "have", "has"}
 
 
 def looks_like_name(value: str) -> bool:
@@ -126,14 +134,46 @@ def looks_like_name(value: str) -> bool:
         return False
     if re.search(r"[$<>|\[\]{}=_~*;:#]", value) or not value[:1].isalnum():
         return False
+    if re.search(r"www\.|@|\.(?:com|ca|net|org)\b", value, re.I):
+        return False  # a website or email, usually a supplier's
+    if any(not (ch.isalnum() or ch.isspace() or ch in ".,'&/()-") for ch in value):
+        return False  # OCR noise such as "%", "\\", "°" or "§"
+    if re.search(r"\b\d{2,}\b", value) or re.search(r"\b(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z\d]+\b", value):
+        return False  # a number inside a name ("40 BLACK IRON") or letters and digits mixed ("2d")
+    lengths = [len(w.strip(".'-&")) for w in words]
+    if max(lengths) < 4 and (len(words) == 1 or sum(lengths) / len(lengths) < 2.5):
+        return False  # fragments: "SUR", "OT MO RRO" (a real "Lee Ng" still passes)
     if len(words) > 6 or words[-1].lower() in SENTENCE_WORDS:
         return False  # a sentence or a cut-off phrase, not a name
     low = {w.lower().strip(".'-") for w in words}
+    if low & PRODUCT_WORDS:
+        return False
+    if max(sum(w.lower() == x.lower() for w in words) for x in words) >= 3:
+        return False  # a row of checkbox options: "O Baseboard O Baseboard O Baseboard"
     if len([w for w in words if w.lower() in SENTENCE_WORDS]) * 2 >= len(words) and len(words) >= 3:
         return False  # a phrase from a sentence: "FOR THE VARIES OF"
-    if low & NOT_NAME_WORDS and len(low - NOT_NAME_WORDS - {"and", "of", "the", "to", "for", "if", "or"}) <= 1:
+    if low & NOT_NAME_WORDS and len(low - NOT_NAME_WORDS - SENTENCE_WORDS - {"and"}) <= 1:
         return False
     return True
+
+
+ADDRESS_HEADING_WORDS = {"address", "phone", "customer", "name", "cust", "email", "date", "invoice", "estimate"}
+
+
+def looks_like_address(value: str) -> bool:
+    """A street address: starts with a unit or street number, then a street word.
+
+    Rejects headings and OCR noise read beside an address label
+    ("2 HOME PHONE; ADDRESS: ¥", "; 2060 - BREuts@ee DR- EEn~").
+    """
+    if len(value) < 5 or not re.match(r"(?:#|unit\b|suite\b|apt\b)?\s*\d", value, re.I):
+        return False  # "IF DIFFERENT", "HOME PHONE"
+    if not re.search(r"[A-Za-z]{2,}", value):
+        return False
+    if any(not (ch.isalnum() or ch.isspace() or ch in ".,'#/:()-") for ch in value):
+        return False
+    words = {w.lower() for w in re.findall(r"[A-Za-z]+", value)}
+    return not words & ADDRESS_HEADING_WORDS
 
 
 def _line_conf(line: dict) -> float:

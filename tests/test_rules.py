@@ -305,9 +305,25 @@ def test_ruling_lines_are_erased_for_ocr():
     ("FOR THE VARIES OF", False), ("A 0 E. $< 1 (D E779", False), ("ia", False),
     ("PICKER # 2", False), (", (isometric drawing required)", False), ("AGREE TO GO AHEAD AND USE THE", False),
     ("Maple Leaf Bakery", True), ("JANE/OMAR FENWICK", True), ("Bank of Montreal", True), ("O'Neil & Sons Ltd.", True),
+    ("Lee Ng", True), ("José Álvarez", True), ("Surrey Cash & Carry", True),
+    # Junk the rules picked on real scans.
+    ("SCHEDULE 40 BLACK IRON PIPES", False), ("PST", False), ("SUR", False), ("OT MO RRO", False),
+    ("AM&2d'T S Sauaghe", False), ("ESTIMATE SHEET / PURCHASE ORDER", False), ("CHEQUE BILLED %. ESTIMATE", False),
+    ("a \\ GUSTOMER NAME", False), ("CASH CHEQUE BILLED °°... oro ao AUTO", False), ("Caspr ooes SELF CHECK OUT SCOT§7", False),
+    ("GIVEN THE CHOICE BETWEEN THE SCHEDULE", False), ("www.examplesupply.com", False),
+    ("On ADDRESS TBILLING ADDRESS IF DIFFERENT", False), ("ORD'D", False), ("O Baseboard O Baseboard O Baseboard", False),
 ])
 def test_names_must_look_like_names(value, ok):
     assert rules.looks_like_name(value) is ok
+
+
+@pytest.mark.parametrize("value,ok", [
+    ("6321 King George Blvd", True), ("306-444 W.49th ave", True), ("#12 - 4410 Birch Rd", True), ("Unit 5 88 Cedar Ave", True),
+    ("2 HOME PHONE; ADDRESS: ¥", False), ("; 2060 - BIRCH DR- EEn~ mo", False), ("cust D 4 CUSTOMER NAME", False),
+    ("IF DIFFERENT", False), ("ae, & Drai Lig, Cells 604-555-", False),
+])
+def test_addresses_must_look_like_addresses(value, ok):
+    assert rules.looks_like_address(value) is ok
 
 
 def test_stamp_next_to_customer_label_is_not_a_name_and_heading_is_not_an_address():
