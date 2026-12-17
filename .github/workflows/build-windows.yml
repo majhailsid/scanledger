@@ -58,7 +58,7 @@ jobs:
           (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLower() | Set-Content -NoNewline "$exe.sha256"
           $notes = git log -1 --pretty=format:%s
           gh release create "v$env:VERSION" $exe "$exe.sha256" --title "scanledger $env:VERSION" --notes "$notes" --target $env:GITHUB_SHA
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: scanledger-windows-installer
           path: dist/scanledger-setup-*.exe
