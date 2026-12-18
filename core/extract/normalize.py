@@ -40,6 +40,34 @@ def clean_text(value: str, limit: int = 300) -> str:
     return value[:limit]
 
 
+def undouble(text: str) -> str:
+    """One copy of a value OCR read twice from side-by-side columns.
+
+    "Invoice to" and "Ship to" boxes usually hold the same customer, so one
+    line reads "Dana Whitlock Dana Whitlock" or "4410 Birch Rd 4410 Birch Rd".
+    """
+    words = text.split()
+    n = len(words)
+    for half in range(n // 2, 0, -1):
+        first, rest = words[:half], words[half:]
+        if half >= 2 and [w.lower() for w in rest[:half]] == [w.lower() for w in first] and len(rest) - half <= 1:
+            return " ".join(first)
+    return text
+
+
+NAME_NOTE = re.compile(r"\s*[(\[][^()\[\]]*[)\]]\s*$")
+
+
+def clean_name(value: str) -> str:
+    """A person's or company's name without a note after it: "Priya Sandhu (wife)" -> "Priya Sandhu"."""
+    value = clean_text(value)
+    words = value.split()
+    if len(words) == 2 and words[0].lower() == words[1].lower() and len(words[0]) >= 3:
+        value = words[0]  # one name read twice from "Invoice to" and "Ship to" columns: "Tobias Tobias"
+    stripped = NAME_NOTE.sub("", value).strip(" ,-")
+    return stripped if len(stripped) >= 2 else value
+
+
 def find_phone(text: str) -> str | None:
     m = PHONE_NA.search(text)
     if m:
