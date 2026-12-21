@@ -8,7 +8,7 @@ pytesseract==0.3.13
 pillow==13.0.0
 pypdfium2==5.15.2
 openpyxl==3.1.5
-PyYAML==6.0.4
+PyYAML==6.0.5
 python-dateutil==4.0.0
 keyring==25.7.0
 anthropic==2.20.0
