@@ -11,6 +11,6 @@ openpyxl==3.1.5
 PyYAML==6.0.4
 python-dateutil==4.0.0
 keyring==25.7.0
-anthropic==2.20.0
+anthropic==2.23.0
 truststore==0.10.5  # Windows certificate checks for update downloads
 pywebview==6.2.1
