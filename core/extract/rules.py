@@ -152,9 +152,8 @@ def looks_like_name(value: str) -> bool:
         return False  # a row of checkbox options: "O Baseboard O Baseboard O Baseboard"
     if len([w for w in words if w.lower() in SENTENCE_WORDS]) * 2 >= len(words) and len(words) >= 3:
         return False  # a phrase from a sentence: "FOR THE VARIES OF"
-    if low & NOT_NAME_WORDS and len(low - NOT_NAME_WORDS - SENTENCE_WORDS - {"and"}) <= 1:
-        return False
-    return True
+    # Mostly form words with at most one other word: "On ADDRESS TBILLING ADDRESS IF DIFFERENT".
+    return not (low & NOT_NAME_WORDS and len(low - NOT_NAME_WORDS - SENTENCE_WORDS - {"and"}) <= 1)
 
 
 ADDRESS_HEADING_WORDS = {"address", "phone", "customer", "name", "cust", "email", "date", "invoice", "estimate"}
