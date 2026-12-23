@@ -232,3 +232,152 @@ def test_label_word_inside_a_sentence_is_not_a_value():
     assert "name" not in cust.fields
     drafts, _ = rules.extract(spec, [page(0, "Customer Harbour View Apartments")])
     assert next(d for d in drafts if d.record_type == "customer").fields["name"].value == "Harbour View Apartments"
+
+
+def _table_line(y, *cells, conf=95):
+    words, x = [], 100
+    for cell in cells:
+        for w in cell.split():
+            words.append([w, x, y, 20 * len(w), 22])
+            x += 20 * len(w) + 15
+        x = (x // 500 + 1) * 500  # next column
+    text = " ".join(w[0] for w in words)
+    return {"text": text, "box": [100, y, x - 100, 22], "conf": conf, "words": words}
+
+
+def test_table_rows_become_records_with_shared_date():
+    spec = parse(FIELD_SERVICE)
+    pg = PageInput(index=0, ocr_conf=95, lines=[
+        {"text": "BACKFLOW ASSEMBLY TEST REPORT", "box": [100, 20, 600, 22], "conf": 96},
+        {"text": "Test date: 2022-05-17", "box": [100, 60, 300, 22], "conf": 96},
+        _table_line(120, "Serial", "Location", "Type", "Result"),
+        _table_line(160, "RP4410", "Main entry", "RPBA", "PASS"),
+        _table_line(200, "DC9087", "Irrigation", "DCVA", "FAIL"),
+    ])
+    drafts, _ = rules.extract(spec, [pg])
+    tests = [{k: f.value for k, f in d.fields.items()} for d in drafts if d.record_type == "backflow_test"]
+    assert tests == [
+        {"serial": "RP4410", "location": "Main entry", "result": "pass", "test_date": "2022-05-17"},
+        {"serial": "DC9087", "location": "Irrigation", "result": "fail", "test_date": "2022-05-17"},
+    ]
+
+
+def test_name_notes_are_dropped():
+    assert nz.clean_name("Priya Sandhu (wife)") == "Priya Sandhu"
+    assert nz.clean_name("(wife)") == "(wife)"  # nothing else left: keep as written for review
+    assert nz.clean_name("Tobias Tobias") == "Tobias"
+    spec = parse(FIELD_SERVICE)
+    drafts, _ = rules.extract(spec, [page(0, "Customer: Ravi Sandhu", "Contact: Priya Sandhu (wife)")])
+    cust = next(d for d in drafts if d.record_type == "customer")
+    assert cust.fields["contact_person"].value == "Priya Sandhu"
+
+
+def test_unread_page_with_garbled_text_goes_to_the_cloud():
+    spec = parse(FIELD_SERVICE)
+    pages = [page(0, "Customer: Ravi Sandhu", "Phone: 778 555 0101", "Site address: 88 Cedar Ave"),
+             page(1, "ServjCe cal| Jan 9 2023", "Furnace Ser vi ce, repl aced fi! t er", conf=70),
+             page(2, "Thank you for your business", conf=97)]
+    drafts, types = rules.extract(spec, pages)
+    need = rules.pages_needing_cloud(spec, pages, drafts, types, 0.75, 60)
+    assert 1 in need and 2 not in need  # a clean page of no interest is not sent
+
+
+def test_ruling_lines_are_erased_for_ocr():
+    from PIL import Image, ImageDraw
+
+    from core import ocr
+
+    img = Image.new("L", (1200, 900), 255)
+    d = ImageDraw.Draw(img)
+    for y in (100, 200, 300):
+        d.line((50, y, 1150, y), fill=0, width=3)
+    d.line((50, 100, 50, 300), fill=0, width=3)
+    d.text((80, 140), "RP4410", fill=0)
+    cleaned = ocr.erase_rulings(img)
+    assert cleaned is not None
+    assert cleaned.getpixel((600, 200)) == 255 and cleaned.getpixel((50, 250)) == 255  # lines gone
+    assert cleaned.crop((80, 140, 140, 160)).getextrema()[0] < 128  # text kept
+    assert ocr.erase_rulings(Image.new("L", (1200, 900), 255)) is None
+
+
+@pytest.mark.parametrize("value,ok", [
+    ("Copy", False), ("AND ADDRESS", False), ("QO Tenant", False), ("H IN ; HONE", False),
+    ("FOR THE VARIES OF", False), ("A 0 E. $< 1 (D E779", False), ("ia", False),
+    ("PICKER # 2", False), (", (isometric drawing required)", False), ("AGREE TO GO AHEAD AND USE THE", False),
+    ("Maple Leaf Bakery", True), ("JANE/OMAR FENWICK", True), ("Bank of Montreal", True), ("O'Neil & Sons Ltd.", True),
+    ("Lee Ng", True), ("José Álvarez", True), ("Surrey Cash & Carry", True),
+    # Junk the rules picked on real scans.
+    ("SCHEDULE 40 BLACK IRON PIPES", False), ("PST", False), ("SUR", False), ("OT MO RRO", False),
+    ("AM&2d'T S Sauaghe", False), ("ESTIMATE SHEET / PURCHASE ORDER", False), ("CHEQUE BILLED %. ESTIMATE", False),
+    ("a \\ GUSTOMER NAME", False), ("CASH CHEQUE BILLED °°... oro ao AUTO", False), ("Caspr ooes SELF CHECK OUT SCOT§7", False),
+    ("GIVEN THE CHOICE BETWEEN THE SCHEDULE", False), ("www.examplesupply.com", False),
+    ("On ADDRESS TBILLING ADDRESS IF DIFFERENT", False), ("ORD'D", False), ("O Baseboard O Baseboard O Baseboard", False),
+])
+def test_names_must_look_like_names(value, ok):
+    assert rules.looks_like_name(value) is ok
+
+
+@pytest.mark.parametrize("value,ok", [
+    ("6321 King George Blvd", True), ("306-444 W.49th ave", True), ("#12 - 4410 Birch Rd", True), ("Unit 5 88 Cedar Ave", True),
+    ("2 HOME PHONE; ADDRESS: ¥", False), ("; 2060 - BIRCH DR- EEn~ mo", False), ("cust D 4 CUSTOMER NAME", False),
+    ("IF DIFFERENT", False), ("ae, & Drai Lig, Cells 604-555-", False),
+])
+def test_addresses_must_look_like_addresses(value, ok):
+    assert rules.looks_like_address(value) is ok
+
+
+def test_stamp_next_to_customer_label_is_not_a_name_and_heading_is_not_an_address():
+    spec = parse(FIELD_SERVICE)
+    drafts, _ = rules.extract(spec, [page(0, "Customer", "Copy", "Address: IF DIFFERENT", "Invoice to", "Ilse Brandt")])
+    cust = next(d for d in drafts if d.record_type == "customer")
+    assert cust.fields["name"].value == "Ilse Brandt"
+    assert "site_address" not in cust.fields
+
+
+def test_supplier_paperwork_addressed_to_the_business_is_skipped():
+    spec = parse(FIELD_SERVICE)
+    own = nz.OwnDetails("PHD Plumbing Heating & Drainage\n8860 142A St")
+    assert "own business" in rules.skip_reason(spec, "Northline Supply Ltd.\nSHIP TO:\nPHD PLUMBING HEATING DRAINAGE", own)
+    assert "own business" in rules.skip_reason(spec, "Rental contract\nC/O PHD PLUMBING & HEATING", own)
+    # The business's own invoice to a customer is kept, letterhead and all.
+    assert rules.skip_reason(spec, "PHD Plumbing Heating and Drainage Ltd.\n8860 142 A Street\nINVOICE TO\nDana Whitlock", own) == ""
+
+
+def test_supplier_registration_footer_phone_is_not_the_customers():
+    spec = parse(FIELD_SERVICE)
+    drafts, _ = rules.extract(spec, [page(0, "Customer: Dana Whitlock", "Ph: (604)555-0142 GST/HST: R123456789")])
+    cust = next(d for d in drafts if d.record_type == "customer")
+    assert "phone" not in cust.fields
+
+
+def test_skipped_supplier_cover_is_not_sent_to_the_cloud():
+    spec = parse(FIELD_SERVICE)
+    pages = [page(0, "Bill of lading", "Wolseley Canada", "1200 Harbour Way"),
+             page(1, "INVOICE", "Service date: 2021-02-03", "Work performed: Boiler service")]
+    drafts, types = rules.extract(spec, pages)
+    assert types[0] == [rules.SKIPPED]
+    need = rules.pages_needing_cloud(spec, pages, drafts, types, 0.75, 60)
+    assert 0 not in need and 1 in need  # the customer is looked for on the first kept page
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Dana Whitlock Dana Whitlock", "Dana Whitlock"),
+    ("4410 Birch Rd 4410 Birch Rd", "4410 Birch Rd"),
+    ("New New York", "New New York"),
+    ("Walla Walla", "Walla Walla"),
+])
+def test_side_by_side_columns_read_once(text, expected):
+    assert nz.undouble(text) == expected
+
+
+def test_invoice_to_ship_to_header_and_own_invoice_kept():
+    spec = parse(FIELD_SERVICE)
+    own = nz.OwnDetails("PHD Plumbing Heating & Drainage\n8860 142A St")
+    text = ["PHD Plumbing Heating and Drainage Ltd.", "INVOICE TO SHIP TO", "Dana Whitlock Dana Whitlock",
+            "4410 Birch Rd 4410 Birch Rd", "- Customer paid by cheque no. 165",
+            "Make all cheques payable to PHD Plumbing Heating & Drainage Ltd."]
+    assert rules.skip_reason(spec, "\n".join(text), own) == ""
+    drafts, _ = rules.extract(spec, [page(0, *text)], own)
+    cust = next(d for d in drafts if d.record_type == "customer")
+    assert cust.fields["name"].value == "Dana Whitlock"
+    assert cust.fields["site_address"].value == "4410 Birch Rd"

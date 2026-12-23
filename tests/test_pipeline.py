@@ -147,3 +147,15 @@ def test_in_subpath():
     assert pipeline.in_subpath("Files M/2019/x.tif", "Files M\\2019")
     assert not pipeline.in_subpath("Files MISC/x.tif", "Files M")
     assert pipeline.in_subpath("anything.tif", "")
+
+
+def test_scan_listing_skips_the_apps_own_data_folder(tmp_path, monkeypatch):
+    from core import documents
+    from scanledger import paths
+
+    (tmp_path / "scan.tif").write_bytes(b"")
+    data = tmp_path / "data"
+    (data / "pages").mkdir(parents=True)
+    (data / "pages" / "1_abc_0.jpg").write_bytes(b"")
+    monkeypatch.setattr(paths, "data_dir", lambda: data)
+    assert [p.name for p in documents.discover(tmp_path)] == ["scan.tif"]
