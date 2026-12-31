@@ -85,14 +85,47 @@ def build_schema(template: TemplateSpec) -> dict:
     }
 
 
-def build_instructions(template: TemplateSpec, page_number: int) -> str:
+TYPE_RULES = {
+    "name": "the name only, without notes, titles or relationships (write \"Priya Sandhu\", not \"Priya Sandhu (wife)\")",
+    "phone": "all digits as written, with the area code",
+    "email": "the full address, in lower case",
+    "date": "YYYY-MM-DD; empty if the day, month or year is not written",
+    "address": "street number and street name as written (add the unit or city only if written on the same line)",
+    "number": "the number only",
+}
+
+
+def _field_rule(f) -> str:
+    if f.pattern:
+        return "the number or code only, without words such as \"Invoice #\", \"No.\" or \"W/O\""
+    if f.type == "choice" and f.choices:
+        return "exactly one of: " + ", ".join(f.choices)
+    return TYPE_RULES.get(f.type, "word for word as written")
+
+
+def build_instructions(template: TemplateSpec, page_number: int, own_details: str = "") -> str:
     lines = [
-        "You are reading one scanned page from a business's paper client file.",
-        "Transcribe values exactly as written on the page, including handwriting.",
-        "Never guess or invent a value: use an empty string when a value is missing or unreadable.",
-        "Write dates as YYYY-MM-DD. Write phone numbers as written. Keep serial numbers exact.",
-        "Return one record per item found (for example one record per backflow assembly).",
-        f"This is page {page_number} of the file. Record types to look for:",
+        "You are reading one scanned page from a trades business's paper client file "
+        "(cover sheets, invoices, work orders, test reports, permits, handwritten notes).",
+        "Transcribe values exactly as written on the page, including handwriting. Read blurred, faint, "
+        "tilted or faxed text carefully; check each digit of phone numbers, dates and serial numbers.",
+        "Never guess or invent a value: use an empty string when a value is missing or unreadable. "
+        "Ignore text that is crossed out.",
+        "The customer is the person or company the work was done for: not the business itself, "
+        "not a supplier, not a technician. On a cover, estimate or work order, a phone number or email "
+        "written anywhere (often by hand at the top or in a margin, without a label) is the customer's, "
+        "unless it is one of the business's own details.",
+        "A supplier's invoice, packing slip, rental contract or bill of lading addressed to the business "
+        "has no customer: return no customer record for it.",
+    ]
+    own = [ln.strip() for ln in (own_details or "").splitlines() if ln.strip()]
+    if own:
+        lines.append("These details belong to the business itself and must never be given as the customer's: "
+                     + "; ".join(own[:12]) + ".")
+    lines += [
+        "Return one record per item found: one per row of a table, one per backflow assembly, one per visit.",
+        "A value written once for a whole table (for example one test date above it) belongs to every row.",
+        f"This is page {page_number} of the file. Record types to look for, with each field and how to write it:",
     ]
     for rt in template.record_types.values():
         if rt.mode == "sentences":
@@ -103,8 +136,10 @@ def build_instructions(template: TemplateSpec, page_number: int) -> str:
             )
             continue
         scope = "one per file, usually on the cover page" if rt.scope == "file" else "zero or more per page"
-        fields = "; ".join(f"{k} = {f.label} ({f.type})" for k, f in rt.fields.items())
-        lines.append(f"- {rt.key} ({rt.label}, {scope}): {fields}")
+        lines.append(f"- {rt.key} ({rt.label}, {scope}):")
+        for k, f in rt.fields.items():
+            seen_as = ", ".join(f'"{lb}"' for lb in f.labels[:4])
+            lines.append(f"    {k} = {f.label}" + (f" (labelled e.g. {seen_as})" if seen_as else "") + f": {_field_rule(f)}")
     lines.append("For each record, set only the fields that belong to its record type; leave the others empty.")
     return "\n".join(lines)
 
@@ -127,6 +162,7 @@ def extract_page(
     model: str,
     price_in: Decimal,
     price_out: Decimal,
+    own_details: str = "",
 ) -> CloudResult:
     import anthropic
 
@@ -147,7 +183,7 @@ def extract_page(
                             "type": "image",
                             "source": {"type": "base64", "media_type": "image/jpeg", "data": _encode(image)},
                         },
-                        {"type": "text", "text": build_instructions(template, page_index + 1)},
+                        {"type": "text", "text": build_instructions(template, page_index + 1, own_details)},
                     ],
                 }
             ],

@@ -40,7 +40,7 @@ def get_api_key(account: str = ACCOUNT) -> str | None:
     if account != ACCOUNT:
         return None
     # Developer / CI fallback only.
-    return os.environ.get("SCANLEDGER_ANTHROPIC_API_KEY") or None
+    return os.environ.get("SCANLEDGER_ANTHROPIC_API_KEY") or os.environ.get("SCANLEDGER_ANTHROPIC_KEY") or None
 
 
 def set_api_key(value: str, account: str = ACCOUNT) -> bool:

@@ -21,7 +21,7 @@ record_types:
       name:
         label: Customer name
         type: name
-        labels: [customer, customer name, client, name, bill to, owner, company]
+        labels: [customer, customer name, client, name, bill to, invoice to, sold to, name / address, owner, company]
         required: true
       contact_person:
         label: Contact person

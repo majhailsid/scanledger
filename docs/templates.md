@@ -23,13 +23,24 @@ The quickest way to start is to copy one of these and change the words.
    invoice page is a service visit.
 4. Values are found by their **labels**. On a page that says
    `Phone: 604-555-0142`, the label is `Phone`. The value can sit after the
-   label on the same line or on the next line.
+   label on the same line or on the next line. In a **table**, a header row
+   that names at least two of a record's fields (for example
+   `Serial | Location | Result`) makes each row below it one record, read by
+   column. A value written once above the table, such as the test date, goes
+   on every row. Table grid lines are erased before OCR so the rows read cleanly.
 5. Opportunity rules then run over the records, and the export columns are
    filled.
 
 In Hybrid mode, pages that the rules could not read confidently are also sent
-to the cloud model, which fills the same fields. A value a person has already
-reviewed is never overwritten.
+to the cloud model, which fills the same fields. That covers pages with
+missing or unsure required values, and pages of no known type whose text read
+poorly (often a handwritten note). The cloud is told how to write each value
+(labels, field types, choices, number-only fields) and which details are your
+own business's (`Settings > Own details`). Its values are cleaned the same way
+as the rules' values. When the rules and the cloud read the same value,
+confidence goes up. When they disagree, the cloud's value is kept but marked
+*Needs check*, with both readings shown. A value a person has already
+reviewed, or one typed into the file name, is never overwritten.
 
 ## Top-level keys
 
