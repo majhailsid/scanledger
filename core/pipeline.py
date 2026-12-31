@@ -235,6 +235,10 @@ def process_file(sf: SourceFile, spec: TemplateSpec) -> list[int]:
         image.close()
 
     drafts, page_types = rules.extract(spec, page_inputs, nz.OwnDetails(conf.get("own_details")), sf.rel_path)
+    footer = rules.footer_phones(ln["text"] for p in page_inputs for ln in p.lines)
+    rules.drop_footer_phones(spec, drafts, footer)
+    for hw in handwritten.values():
+        rules.drop_footer_phones(spec, hw, footer)
     save_drafts(sf, drafts, page_rows)
     for index, hw in handwritten.items():
         if hw:
@@ -499,6 +503,7 @@ def merge_drafts(sf: SourceFile, page: Page, drafts: list[RecordDraft], spec: Te
     own = nz.OwnDetails(conf.get("own_details"))
     for draft in drafts:  # never accept the business's own details as a customer's
         draft.fields = {k: fd for k, fd in draft.fields.items() if not own.matches(fd.value)}
+    footer = rules.footer_phones(ln["text"] for p in sf.pages.all() for ln in p.lines)
     replaced: dict[str, list[dict]] = {}  # this page's rule records taken out, by record type
     with transaction.atomic():
         for draft in drafts:
@@ -510,7 +515,10 @@ def merge_drafts(sf: SourceFile, page: Page, drafts: list[RecordDraft], spec: Te
                 fd.value, fd.confidence = value, round(fd.confidence * factor, 3)
                 if fd.extractor == "handwriting" and ftype in ("phone", "email", "date") and factor < 0.8:
                     fd.value = ""  # an unreadable handwritten number is noise, not a lead
+                if ftype in ("phone", "email") and factor < 0.8:
+                    fd.value = ""  # not a valid phone or email: a permit number, OCR noise
             draft.fields = {k: fd for k, fd in draft.fields.items() if fd.value}
+            rules.drop_footer_phones(spec, [draft], footer)
             if rt.scope == "file":
                 record = sf.records.filter(record_type=rt.key).first()
                 if record is None:

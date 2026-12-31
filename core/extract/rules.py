@@ -60,6 +60,26 @@ def label_regex(label: str) -> re.Pattern:
 
 # A line with a tax registration or web address is the sender's letterhead or footer, labelled or not.
 SENDER_LINE = re.compile(r"\b(?:gst|hst|pst)\b|\breg(?:istration)?\.?\s*(?:no|#)|www\.", re.I)
+def footer_phones(texts) -> set[str]:
+    """Digits of phone numbers printed on a supplier's footer ("Ph: (604)555-0142 GST/HST: R1234...")
+    anywhere in a file. Such a number appears in many client files and is never the customer's."""
+    found = set()
+    for text in texts:
+        if SENDER_LINE.search(text):
+            found.update("".join(m.groups()) for m in nz.PHONE_NA.finditer(text))
+    return found
+
+
+def drop_footer_phones(template: TemplateSpec, drafts, footer: set[str]) -> None:
+    for d in drafts:
+        rt = template.record_types.get(d.record_type)
+        if rt is None:
+            continue
+        for key in [k for k, fd in d.fields.items() if rt.fields.get(k) and rt.fields[k].type == "phone"]:
+            if re.sub(r"\D", "", d.fields[key].value)[-10:] in footer:
+                del d.fields[key]
+
+
 LETTERHEAD = re.compile(r"www\.|\.(?:com|ca|net)\b|\bfax\b|\b(?:gst|hst|pst)\b|\breg(?:istration)?\.?\s*(?:no|#)", re.I)
 
 

@@ -68,9 +68,24 @@ def clean_name(value: str) -> str:
     return stripped if len(stripped) >= 2 else value
 
 
+def valid_na_phone(area: str, exchange: str) -> bool:
+    """North American numbering rules: area code and exchange start 2-9, area codes have no 9 in
+    the middle (reserved) and neither is an N11 service code. "(030) 123-4567" or a permit number
+    such as "391456-2019" read as "(391) 456-2019" fail."""
+    return (area[0] in "23456789" and area[1] != "9" and area[1:] != "11"
+            and exchange[0] in "23456789" and exchange[1:] != "11")
+
+
+# "GA-391456-2019", "Permit 391456 2019": a number after a code prefix is not a phone.
+NOT_PHONE_BEFORE = re.compile(r"(?:\b(?!ph|tel|cell|fax|mob)[A-Za-z]{1,3}[-#]\s?|permit\s*(?:no\.?|number|#)?:?\s*|#\s?)$", re.I)
+
+
 def find_phone(text: str) -> str | None:
-    m = PHONE_NA.search(text)
-    if m:
+    for m in PHONE_NA.finditer(text):
+        if not valid_na_phone(m.group(1), m.group(2)):
+            continue
+        if NOT_PHONE_BEFORE.search(text[: m.start()]):
+            continue
         return f"({m.group(1)}) {m.group(2)}-{m.group(3)}"
     m = PHONE_INTL.search(text)
     if m:

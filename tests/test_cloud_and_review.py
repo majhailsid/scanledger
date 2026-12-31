@@ -237,3 +237,19 @@ def test_prompt_says_how_to_write_values_and_names_the_business():
     assert "exactly one of: pass, fail" in text
     assert 'without words such as "Invoice #"' in text
     assert "not a supplier" in text and "crossed out" in text
+
+
+def test_cloud_phone_that_is_a_permit_or_supplier_footer_is_dropped(tmp_path):
+    ensure_samples()
+    _tpl, spec = pipeline.active_template()
+    folder = SourceFolder.objects.create(path=str(tmp_path))
+    for n, (phone, lines) in enumerate([
+        ("(391) 456-2019", ["Installation Permit Number: GA-391456-2019"]),
+        ("(604) 555-0142", ["Ph: (604)555-0142 GST/HST: R123456789"]),
+    ]):
+        sf = SourceFile.objects.create(folder=folder, rel_path=f"{n}.tif", sha256=str(n) * 64, size=1, mtime=0)
+        pg = Page.objects.create(source_file=sf, index=0, image_name=f"{n}.jpg",
+                                 lines=[{"text": t, "box": [0, 0, 1, 1], "conf": 90} for t in lines])
+        pipeline.merge_drafts(sf, pg, [_cloud_rec("customer", 0, name="Dana Whitlock", phone=phone)], spec)
+        keys = set(Field.objects.filter(record__source_file=sf).values_list("key", flat=True))
+        assert "name" in keys and "phone" not in keys

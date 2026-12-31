@@ -381,3 +381,27 @@ def test_invoice_to_ship_to_header_and_own_invoice_kept():
     cust = next(d for d in drafts if d.record_type == "customer")
     assert cust.fields["name"].value == "Dana Whitlock"
     assert cust.fields["site_address"].value == "4410 Birch Rd"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("Ph: (604)555-0142", "(604) 555-0142"),
+    ("cell 7785550199", "(778) 555-0199"),
+    ("#111-7500 120 Street 604-555-0177", "(604) 555-0177"),
+    ("Installation Permit Number: GA-391456-2019", None),  # a permit number, and 391 is no area code
+    ("Permit #6045550142", None),
+    ("- 0301234567 PLUMBING", None),  # no area code starts with 0
+    ("(604) 911-1234", None),  # N11 service code
+])
+def test_phone_numbers_must_be_real_numbers(text, expected):
+    assert nz.find_phone(text) == expected
+
+
+def test_supplier_footer_phone_is_dropped_everywhere_in_the_file():
+    spec = parse(FIELD_SERVICE)
+    pages = [page(0, "Customer: Dana Whitlock", "Ph: (604)555-0142"),
+             page(1, "Ph: (604)555-0142 GST/HST: R123456789")]
+    drafts, _ = rules.extract(spec, pages)
+    rules.drop_footer_phones(spec, drafts, rules.footer_phones(ln["text"] for p in pages for ln in p.lines))
+    cust = next(d for d in drafts if d.record_type == "customer")
+    assert cust.fields["name"].value == "Dana Whitlock"
+    assert "phone" not in cust.fields
